@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flightlab"
+version = "0.1.0"
+description = "JSBSim F-16 environment and autopilot"
+requires-python = ">=3.10"
+dependencies = ["jsbsim>=1.2"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-xdist"]
+
+[project.scripts]
+flightlab = "flightlab.__main__:main"
+
+[tool.setuptools]
+packages = ["flightlab"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
