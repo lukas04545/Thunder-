@@ -10,12 +10,18 @@ from __future__ import annotations
 import math
 import sys
 import threading
-from typing import Callable
+from typing import Callable, NamedTuple
 
 import cv2
 import numpy as np
 
 View = tuple[float, float, float, float]  # left, top, right, bottom, as fractions of the map
+
+
+class Place(NamedTuple):
+    view: View
+    box: tuple[int, int, int, int]  # where that part is on screen: left, top, width, height
+
 
 MAP_PX = 2048      # sizes the pictures are matched at
 SCREEN_PX = 1000
@@ -36,9 +42,9 @@ class MapMatcher:
         self._screen_sift = cv2.SIFT_create(1500)
         self._matcher = cv2.BFMatcher()
 
-    def find(self, screen: np.ndarray) -> View | None:
+    def find(self, screen: np.ndarray) -> Place | None:
         """The visible part of the map, or None when no large map is on this screen."""
-        grey, _ = _grey(screen, SCREEN_PX)
+        grey, shrunk = _grey(screen, SCREEN_PX)
         points, features = self._screen_sift.detectAndCompute(grey, None)
         if features is None or self._features is None or len(features) < MIN_MATCHES:
             return None
@@ -60,8 +66,9 @@ class MapMatcher:
             return None
         (left, top, right, bottom), (height, width) = area, self._map.shape
         x, y = move[0, 2], move[1, 2]
-        return (float((left - x) / scale / width), float((top - y) / scale / height),
+        view = (float((left - x) / scale / width), float((top - y) / scale / height),
                 float((right - x) / scale / width), float((bottom - y) / scale / height))
+        return Place(view, tuple(round(v / shrunk) for v in (left, top, right - left, bottom - top)))
 
     def _shared_area(self, grey: np.ndarray, move: np.ndarray) -> tuple[int, int, int, int] | None:
         """The box on screen where the picture really is the map laid over it."""
@@ -120,6 +127,16 @@ def is_game_title(title: str) -> bool:
     return title.startswith("War Thunder") and not any(b in title.lower() for b in browsers)
 
 
+def _aligned(a: Place, b: Place) -> bool:
+    """Whether both put the map at the same spot on screen, whatever part they found."""
+    def corners(place):
+        (left, top, right, bottom), (x, y, w, h) = place
+        across, down = w / (right - left), h / (bottom - top)  # pixels per whole map
+        return [(x + (u - left) * across, y + (v - top) * down)
+                for u, v in (a.view[:2], a.view[2:])]
+    return all(math.dist(p, q) < 8 for p, q in zip(corners(a), corners(b)))
+
+
 class MapWatcher:
     """Looks for the game's map in the background, so that slow matching delays nothing else."""
     CLOSED_S, OPEN_S = 0.5, 0.15  # pause between looks
@@ -128,12 +145,22 @@ class MapWatcher:
         self._load_image, self._grab = load_image, grab
         self._wanted: str | None = None  # the map being played
         self._stop = threading.Event()
-        self.view: View | None = None
+        self.place: Place | None = None  # in pixels of the whole desktop
+        self.steady = False  # not being zoomed or moved right now
         self.problem = ""
         threading.Thread(target=self._run, daemon=True).start()
 
     def playing(self, map_id: str) -> None:
         self._wanted = map_id
+
+    @property
+    def view(self) -> View | None:
+        place = self.place
+        return place.view if place else None
+
+    def _see(self, place: Place | None) -> None:
+        before, self.place = self.place, place
+        self.steady = bool(before and place) and _aligned(before, place)
 
     def close(self) -> None:
         self._stop.set()
@@ -147,7 +174,9 @@ class MapWatcher:
 
         def grab():
             area = game_area(screen.monitors)
-            return None if area is None else np.asarray(screen.grab(area))[..., 2::-1].copy()
+            if area is None:
+                return None
+            return np.asarray(screen.grab(area))[..., 2::-1].copy(), area["left"], area["top"]
         return grab
 
     def _run(self) -> None:
@@ -160,20 +189,25 @@ class MapWatcher:
         while not self._stop.is_set():
             try:
                 if self._wanted != loaded:
-                    self.view, matcher, wanted = None, None, self._wanted
+                    matcher, wanted = None, self._wanted
+                    self._see(None)
                     data = np.frombuffer(self._load_image(), np.uint8)
                     image = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
                     if image is None:
                         raise ValueError("the game's map picture is unreadable")
                     matcher, loaded = MapMatcher(image[..., ::-1]), wanted
                 found = None
-                if matcher and (picture := grab()) is not None:
-                    found = matcher.find(picture)
+                if matcher and (grabbed := grab()) is not None:
+                    picture, x, y = grabbed
+                    if found := matcher.find(picture):
+                        left, top, *size = found.box
+                        found = Place(found.view, (left + x, top + y, *size))
                 misses = 0 if found else misses + 1
                 if found or misses > 1:  # one miss can be a frame caught mid-zoom
-                    self.view = found
+                    self._see(found)
                 self.problem = ""
             except Exception as error:  # keep trying: the game may be loading or changing mode
-                self.view, self.problem = None, f"Cannot match the map: {error}"
+                self._see(None)
+                self.problem = f"Cannot match the map: {error}"
                 self._stop.wait(2)
             self._stop.wait(self.OPEN_S if self.view else self.CLOSED_S)

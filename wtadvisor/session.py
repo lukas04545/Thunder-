@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import time
 from collections import deque
 
@@ -43,7 +45,9 @@ class Session:
         self._intel = None
         self._applied: dict = {}
         self._reader, self._scopes_on = None, False
-        self._watcher, self._watching = None, False
+        self.page_url: str | None = None  # where the overlay gets its data
+        self._watcher, self._overlay, self._overlay_problem = None, None, ""
+        self._map_wanted = False, False  # match the page, draw the overlay
         self._map_changes: deque = deque()
 
     def _failed(self, key: str, reason: str) -> None:
@@ -95,26 +99,56 @@ class Session:
             except (SystemExit, OSError, ValueError, KeyError) as error:
                 self._failed("scopes", str(error))
 
-    def _switch_watcher(self, client: Client) -> None:
-        if self.options["match_map"] != self._watching:
-            self._watching = self.options["match_map"]
-            self.options.notes.pop("match_map", None)
-            if self._watcher:
-                self._watcher.close()
-            self._watcher = None
-            if self._watching:
-                try:
-                    from .gamemap import MapWatcher
-                    self._watcher = MapWatcher(client.map_image)
-                except ImportError:
-                    self._failed("match_map", NEEDS)
-        if self._watcher:
-            self.options.notes["match_map"] = self._watcher.problem
+    def _switch_map(self, client: Client) -> None:
+        """Start or stop map matching and the overlay, which depends on it."""
+        wanted = self.options["match_map"], self.options["overlay"]
+        if wanted != self._map_wanted:
+            before, self._map_wanted = self._map_wanted, wanted
+            if any(wanted) != any(before):
+                if self._watcher:
+                    self._watcher.close()
+                self._watcher = None
+                if any(wanted):
+                    try:
+                        from .gamemap import MapWatcher
+                        self._watcher = MapWatcher(client.map_image)
+                    except ImportError:
+                        pass
+            if wanted[1] != before[1]:
+                self._stop_overlay()
+                if wanted[1] and self._watcher and self.page_url:
+                    self._overlay = subprocess.Popen(
+                        [sys.executable, "-m", "wtadvisor.overlay", self.page_url],
+                        stderr=subprocess.PIPE, text=True,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        problem = self._watcher.problem if self._watcher else NEEDS
+        self.options.notes["match_map"] = problem if wanted[0] else ""
+        if wanted[1] and self._overlay and self._overlay.poll() is not None:
+            if self._overlay.stderr:
+                reason = self._overlay.stderr.read().strip().splitlines()
+                self._overlay.stderr.close()
+                self._overlay.stderr = None
+                self._overlay_problem = (f"The overlay stopped: {reason[-1] if reason else 'closed'}. "
+                                         "Switch this off and on to try again.")
+            problem = self._overlay_problem
+        self.options.notes["overlay"] = problem if wanted[1] else ""
 
-    @property
-    def game_map(self) -> tuple | None:
-        """The part of the map open in game, as fractions: left, top, right, bottom."""
-        return self._watcher.view if self._watcher else None
+    def _stop_overlay(self) -> None:
+        if self._overlay and self._overlay.poll() is None:
+            self._overlay.terminate()
+        self._overlay = None
+
+    def close(self) -> None:
+        self._stop_overlay()
+        if self._watcher:
+            self._watcher.close()
+
+    def page_extras(self) -> dict:
+        """The part of the map open in game, for the page and for the overlay."""
+        place = self._watcher.place if self._watcher else None
+        return {"gameMap": place.view if place and self._map_wanted[0] else None,
+                "overlay": {"view": place.view, "box": place.box, "steady": self._watcher.steady}
+                if place and self._map_wanted[1] else None}
 
     def scope_image(self) -> bytes | None:
         """A picture of what the automatic reader last saw and found."""
@@ -150,7 +184,7 @@ class Session:
         while True:
             started = time.monotonic()
             self._switch_scopes()
-            self._switch_watcher(client)
+            self._switch_map(client)
             if not self._reader:
                 scope_data = {}
             try:

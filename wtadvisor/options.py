@@ -26,6 +26,9 @@ SPEC = [
     {"key": "match_map", "group": "Map", "label": "Match the in-game map", "default": False,
      "live": True, "help": "When you open the map in game, this map shows the same area. "
      "Reads your screen, so ask support before online use."},
+    {"key": "overlay", "group": "Map", "label": "Draw over the in-game map", "default": False,
+     "live": True, "help": "Marks are drawn on top of the game while its map is open. Gaijin staff "
+     "called showing enemy markers a fine line, and this goes furthest: ask support first."},
     {"key": "nuclear", "group": "Nuclear Escalation", "label": "Show known enemy sites",
      "default": False,
      "help": "Shows targets nobody has spotted. Ask Gaijin support before online use."},

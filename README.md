@@ -79,6 +79,11 @@ The game does not report this, so the screen is compared with the map picture fr
 API. It only looks while War Thunder is the window in front, needs a borderless window, and
 ignores the minimap. Very high zoom on a small map window may not be recognised.
 
+**Draw over the in-game map** puts the marks on the game's own map instead, or as well: known
+sites with SAM reach, RWR directions, radar contacts, and rings around the suggested target
+and top threat. It is a see-through window that passes clicks to the game, appears only while
+the map is open, and hides while you zoom or pan until the map holds still.
+
 ## Where the data comes from
 
 | Source | Gives | Does not give |
@@ -140,8 +145,9 @@ check those first. For other displays, set the areas by hand: copy `scopes.examp
 
 Gaijin staff have described tools using port 8111 data as acceptable on the forum, but have
 called displaying enemy markers a fine line. Reading the screen goes beyond the API. Check the
-current rules or ask support first, especially about `--scopes` and map matching. Keep the output in its
-own window, not over the game.
+current rules or ask support first, especially about `--scopes` and map matching. The safest
+place for the output is its own window; the overlay option goes furthest beyond what they
+have commented on.
 
 ## Fuel
 

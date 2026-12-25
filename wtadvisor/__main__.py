@@ -139,7 +139,7 @@ def show_in_browser(frames, session: Session, view, record=None) -> None:
         if record:
             record.write(json.dumps(frame) + "\n")
             record.flush()
-        view.publish(to_json(*session.advise(frame)) | {"gameMap": session.game_map})
+        view.publish(to_json(*session.advise(frame)) | session.page_extras())
 
 
 def open_view(args, client: Client | None, session: Session):
@@ -184,11 +184,13 @@ def run(args) -> None:
             show(frames, session, record, every_s=10 if args.command == "demo" else 0)
             return
         view = open_view(args, client, session)
+        session.page_url = view.url
         show_in_browser(frames, session, view, record)
         print("Finished; the page keeps the last moment until you press Ctrl+C.", flush=True)
         while True:
             time.sleep(1)
     finally:
+        session.close()
         for file in files:
             file.close()
 
