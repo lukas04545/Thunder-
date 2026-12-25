@@ -38,6 +38,36 @@ DIGITS = {
             49866799 05888789 00222179 75000079 88100297 49866894 04788740""",
 }
 
+# The letters seen so far, in the same form. Others are read as "?".
+LETTERS = {
+    "A": """0004684000 0005897100 0026888300 0048888400 0058668610 0178448730 0388337840
+            0487127850 1685226872 3798888983 4887667884 6862222786 7840000487 8840000488""",
+    "C": """016898500 199878970 795000794 880000296 970000075 970000000 970000000
+            970000000 970000000 970000075 880000297 795000795 199878980 016898600""",
+    "I": """9999999 7779877 0009700 0009700 0009700 0009700 0009700
+            0009700 0009700 0009700 0009700 0009700 7779877 9999999""",
+    "K": """675001687 796004796 796127972 796159841 796489510 797797300 798973000
+            798972000 797796200 796599500 796279730 796037972 796025995 795002797""",
+    "L": """96000000 96000000 96000000 96000000 96000000 96000000 96000000
+            96000000 96000000 96000000 96000000 96111110 98777774 88888875""",
+    "M": """773000575 996000897 988002897 978305697 976607497 973818097 970867097
+            970795097 970472097 970020097 970000097 970000097 970000097 960000096""",
+    "N": """86000177 98200277 98500277 98710277 87650277 86470277 95264277
+            86046277 86027477 86015777 86003887 86001797 85000497 64000165""",
+    "R": """99998720 98778991 97000595 97000096 97000096 97000096 97000695
+            98778980 99999710 97009800 97006940 97001980 97000694 97000298""",
+    "S": """004888400 069878950 385000583 483000384 385000000 058500000 004872000
+            000178500 000004860 000000483 483000384 486000683 069888960 004888400""",
+    "T": """999999998 666897665 000482000 000482000 000482000 000483000 000483000
+            000583000 000583000 000583000 000583000 000583000 000583000 000583000""",
+    "U": """97000079 97000079 97000079 97000079 97000079 97000079 97000079
+            97000079 97000079 97000079 88000088 79400497 29978992 02799720""",
+    "V": """5840000168 4960000287 2870000386 1682000583 0585001781 0396003860 0277004840
+            0068316820 0048527700 0028738500 0017868300 0005987000 0003995000 0001663000""",
+    "W": """472000027 482000028 482000028 482000028 482077128 483388338 583477438
+            584555648 585533658 586512668 587500588 588400588 598300389 597100179""",
+}
+
 
 @dataclass
 class Reading:
@@ -84,9 +114,12 @@ def _shape(glyph: np.ndarray) -> np.ndarray:
     return grid / (np.linalg.norm(grid) or 1)
 
 
+def _pixels(rows: str) -> np.ndarray:
+    return np.array([[int(c) for c in row] for row in rows.split()], np.float32)
+
+
 def _templates() -> dict[str, tuple[np.ndarray, float]]:
-    glyphs = {d: np.array([[int(c) for c in row] for row in rows.split()], np.float32)
-              for d, rows in DIGITS.items()}
+    glyphs = {d: _pixels(rows) for d, rows in DIGITS.items()}
     # These two were not in the screenshots, so they are built from their neighbours.
     glyphs["6"] = glyphs["9"][::-1, ::-1]
     glyphs["8"] = np.maximum(glyphs["3"], glyphs["3"][:, ::-1])
@@ -94,12 +127,14 @@ def _templates() -> dict[str, tuple[np.ndarray, float]]:
 
 
 TEMPLATES = _templates()
+ALL_TEMPLATES = TEMPLATES | {
+    c: (_shape(g), g.shape[1] / g.shape[0]) for c, g in ((c, _pixels(r)) for c, r in LETTERS.items())}
 
 
-def _digit(glyph: np.ndarray) -> str | None:
+def _character(glyph: np.ndarray, templates=TEMPLATES) -> str | None:
     shape, aspect = _shape(glyph), glyph.shape[1] / glyph.shape[0]
     scores = sorted(((float((shape * t).sum()) - abs(aspect - a), d)
-                     for d, (t, a) in TEMPLATES.items()), reverse=True)
+                     for d, (t, a) in templates.items()), reverse=True)
     return scores[0][1] if scores[0][0] > 0.7 and scores[0][0] - scores[1][0] > 0.03 else None
 
 
@@ -119,7 +154,7 @@ def read_number(green: np.ndarray, height: float) -> float | None:
         if right is not None and x - right > 0.55 * height:
             break
         if tall:
-            digit = _digit(np.clip(green[y:y + h, x:x + w], 0, None))
+            digit = _character(np.clip(green[y:y + h, x:x + w], 0, None))
             if digit is None:
                 if text:
                     return None  # a half-read number is worse than none
@@ -131,6 +166,17 @@ def read_number(green: np.ndarray, height: float) -> float | None:
         return float(text)
     except ValueError:
         return None
+
+
+def read_word(green: np.ndarray) -> str:
+    """The text filling this image; "?" stands for each character that is not recognised."""
+    zoom = max(1.0, 28 / green.shape[0])
+    green = cv2.resize(green.astype(np.float32), None, fx=zoom, fy=zoom,
+                       interpolation=cv2.INTER_CUBIC)
+    _, blobs = _components(green > max(LIT_FAINT, 0.45 * np.percentile(green, 99)))
+    return "".join(_character(np.clip(green[y:y + h, x:x + w], 0, None), ALL_TEMPLATES) or "?"
+                   for _, x, y, w, h, _ in sorted(blobs, key=lambda b: b[1])
+                   if h > 0.6 * green.shape[0])
 
 
 # --- RWR -------------------------------------------------------------------------------
@@ -170,7 +216,11 @@ def _read_rwr(green: np.ndarray, image: np.ndarray, ring, level: int, out: Readi
         if n < 10:
             continue
         px, py = left + x + (w - 1) / 2, top + y + (h - 1) / 2
-        out.emitters.append(Emitter(math.degrees(math.atan2(px - cx, cy - py))))
+        x0, y0 = max(0, x - 1), max(0, y - 1)
+        near = cv2.dilate(inside[y0:y + h + 1, x0:x + w + 1].astype(np.uint8), np.ones((3, 3)))
+        word = np.clip(green[top + y0:top + y0 + near.shape[0],
+                             left + x0:left + x0 + near.shape[1]], 0, None) * near
+        out.emitters.append(Emitter(math.degrees(math.atan2(px - cx, cy - py)), read_word(word)))
         out.marks.append((px, py))
 
     # The AI TRK and SAM TRK lamps under the ring are dim until lit.

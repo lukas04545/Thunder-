@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -55,8 +56,24 @@ class Contact:
 
 @dataclass(frozen=True)
 class Emitter:
-    """An RWR symbol: a direction relative to our nose, and nothing more."""
+    """An RWR symbol: a direction relative to our nose, and its text if that was read."""
     relative_deg: float
+    label: str = ""
+
+    @property
+    def source(self) -> str:
+        """What sent it: "missile", "naval", "aircraft", "SAM", or "" when not known."""
+        if self.label in ("MSL", "NVL"):
+            return {"MSL": "missile", "NVL": "naval"}[self.label]
+        if re.fullmatch(r"(M|SU)\d\d", self.label):  # M29 is a MiG-29
+            return "aircraft"
+        return "SAM" if re.fullmatch(r"SA\d+", self.label) else ""
+
+    @property
+    def description(self) -> str:
+        known = {"missile": "Missile", "naval": "Naval radar", "aircraft": "Aircraft radar",
+                 "SAM": "SAM radar"}.get(self.source, "RWR emitter")
+        return f"{known} ({self.label})" if self.label.strip("?") else known
 
 
 @dataclass(frozen=True)

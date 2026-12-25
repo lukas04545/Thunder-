@@ -65,7 +65,8 @@
     Green ring: suggested target. Red ring: top threat.<br>
     Hollow red: known site, not seen; dashed if its position is approximate.<br>
     Thin red circle: known SAM reach.<br>
-    Dashed amber line: RWR direction. Rings around you: 5, 10 and 20 km.</div>
+    Dashed amber line: RWR direction. Dashed red line: missile.<br>
+    Rings around you: 5, 10 and 20 km.</div>
 </aside>
 <script>
 const $ = id => document.getElementById(id), canvas = $('map'), ctx = canvas.getContext('2d');
@@ -118,13 +119,14 @@ function draw() {
     ctx.beginPath(); ctx.arc(ox, oy, r, 0, 7); ctx.stroke();
     if (r > 40) label(km + ' km', ox, oy + r - 5, '#d5dadd', 'center');
   }
-  const ray = (bearing, length) => {
-    ctx.strokeStyle = colour('amber'); ctx.lineWidth = 2; ctx.setLineDash([8, 6]); ctx.beginPath();
+  const ray = (bearing, length, name = 'amber') => {
+    ctx.strokeStyle = colour(name); ctx.lineWidth = name === 'red' ? 4 : 2; ctx.setLineDash([8, 6]); ctx.beginPath();
     ctx.moveTo(ox, oy);
     ctx.lineTo(ox + Math.sin(rad(bearing)) * length, oy - Math.cos(rad(bearing)) * length);
     ctx.stroke(); ctx.setLineDash([]);
   };
   for (const e of data.emitters) ray(e.bearing, w + h);
+  for (const bearing of data.missiles) ray(bearing, w + h, 'red');
   for (const c of data.contacts) if (c.emitting) {
     const dx = c.x - own.x, dy = own.y - c.y;
     ray(Math.atan2(dx, dy) * 180 / Math.PI, Math.hypot(dx, dy) * scale);
@@ -224,7 +226,7 @@ function show(d) {
   $('siteNote').textContent = d.intel.replace('Known sites: ', '') +
     (d.sites.length ? '. Not seen; may already be destroyed.' : '');
   $('sites').replaceChildren(...d.sites.filter(s => s.score > 0).slice(0, 5).map(s => siteRow(s)));
-  const unknown = [...d.emitters.map(e => `RWR emitter at ${e.clock}`),
+  const unknown = [...d.emitters.map(e => `${e.text} at ${e.clock}`),
     ...d.radar.map(r => `Radar contact at ${r.clock}, ${(r.range / 1000).toFixed(1)} km: identify before firing`)];
   $('extra').hidden = !unknown.length;
   $('unknown').replaceChildren(...unknown.map(t => el('div', t, 'row')));

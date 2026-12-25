@@ -42,8 +42,10 @@ def to_json(snapshot: Snapshot, advice: Advice | None) -> dict:
                        "reach": a.site.threat_range_m, "exact": a.site.exact,
                        "inReach": a.in_reach, "emitting": a.emitting, "clock": clock(a.relative_deg),
                        "score": a.score, "reasons": a.reasons} for a in advice.sites],
-            "emitters": [{"bearing": own.heading_deg + e.relative_deg,
+            "emitters": [{"bearing": own.heading_deg + e.relative_deg, "text": e.description,
                           "clock": clock(e.relative_deg)} for e in advice.unknown_emitters],
+            "missiles": [own.heading_deg + e.relative_deg for e in snapshot.emitters
+                         if e.source == "missile"],
             "radar": [{"bearing": own.heading_deg + h.relative_deg, "range": h.range_m,
                        "clock": clock(h.relative_deg)} for h in advice.unknown_radar]}
 

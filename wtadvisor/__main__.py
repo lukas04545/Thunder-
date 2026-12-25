@@ -37,7 +37,7 @@ def render(advice: Advice, colour: bool = False) -> str:
             lines.append(f"  {a.score:4.0%}  {a.site.kind:<26} "
                          f"{clock(a.relative_deg):<11} {', '.join(a.reasons)}")
     for e in advice.unknown_emitters:
-        lines.append(f"  RWR emitter at {clock(e.relative_deg)}, not matched to the map")
+        lines.append(f"  {e.description} at {clock(e.relative_deg)}, not matched to the map")
     for h in advice.unknown_radar:
         lines.append(f"  Radar contact at {clock(h.relative_deg)}, {h.range_m / 1000:.1f} km, "
                      "not on the map: identify before firing")
@@ -46,7 +46,8 @@ def render(advice: Advice, colour: bool = False) -> str:
 
 def snapshot_from(frame: dict, intel=None):
     snapshot = parse_frame(frame, frame["t"])
-    snapshot.emitters = [Emitter(angle) for angle in frame.get("emitters", [])]
+    snapshot.emitters = [Emitter(*e) if isinstance(e, list) else Emitter(e)
+                         for e in frame.get("emitters", [])]
     snapshot.radar = [RadarHit(*hit) for hit in frame.get("radar", [])]
     snapshot.tracked_by = frame.get("tracked_by", [])
     snapshot.scope_status = frame.get("scope_status", "")
@@ -82,7 +83,7 @@ def detect(args) -> None:
         reading = read_screen(image)
     print(reading.status)
     for e in reading.emitters:
-        print(f"  RWR signal at {clock(e.relative_deg)} ({e.relative_deg:+.0f} deg)")
+        print(f"  {e.description} at {clock(e.relative_deg)} ({e.relative_deg:+.0f} deg)")
     for h in reading.radar:
         print(f"  Radar contact at {h.relative_deg:+.0f} deg, {h.range_m / 1000:.1f} km")
     args.output.mkdir(parents=True, exist_ok=True)
@@ -114,7 +115,7 @@ def live_frames(args, client: Client):
                     frame["scope_status"] = reading.status
                 else:
                     emitters, hits = reading
-                frame["emitters"] = [e.relative_deg for e in emitters]
+                frame["emitters"] = [[e.relative_deg, e.label] for e in emitters]
                 frame["radar"] = [[h.relative_deg, h.range_m] for h in hits]
             yield frame
         time.sleep(max(0.0, args.interval - (time.monotonic() - started)))

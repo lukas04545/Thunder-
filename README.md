@@ -65,7 +65,7 @@ Run it on the PC that runs the game. `live` without `--scopes` needs only Python
 | Source | Gives | Does not give |
 |---|---|---|
 | Local API, port 8111 | Your flight data; map markers with type, side and heading | Radar, RWR, enemy altitude or identity |
-| `--scopes` (reads your screen) | RWR directions and tracking lamps; radar azimuth and range | Launch warnings, emitter type |
+| `--scopes` (reads your screen) | RWR directions and tracking lamps; radar azimuth and range | Launches the RWR does not show as `MSL` |
 
 Only markers the game shows you exist here. Modes that hide enemies on the map leave
 little to work with. **CLEAR does not mean safe**, and a launch warning always overrides
@@ -99,11 +99,13 @@ are read from its labels, so changing range in flight is fine. `detect` saves
 It needs a borderless window, third-person view, green symbols, a round RWR and the
 rectangular radar panel. It reads:
 
-- RWR: the direction of each symbol, and the AI TRK and SAM TRK lamps. Not the type of
-  emitter, nor launch warnings.
+- RWR: the direction and text of each symbol, and the AI TRK and SAM TRK lamps. `MSL`
+  (missile) means DEFEND at once, `NVL` is matched only to ships, and `M29` and the like only
+  to aircraft. Letters not seen in a screenshot yet are read as `?`.
 - Radar: azimuth and range of each contact. Not friend or foe.
 
-The lamps have only been seen unlit, and the digits 6 and 8 were inferred from the others, so
+`MSL` was tested with letters taken from other words, not a real missile warning. The lamps
+have only been seen unlit, and the digits 6 and 8 were inferred from the others, so
 check those first. For other displays, set the areas by hand: copy `scopes.example.json` to
 `scopes.json`, set each `region` (`[left, top, width, height]`), `colour`, `half_angle_deg` and
 `range_km`, run `python -m wtadvisor calibrate scopes.json` with both displays empty, then use

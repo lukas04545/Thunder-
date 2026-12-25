@@ -304,6 +304,40 @@ def test_known_sites_in_advice():
     assert "not seen" not in air.action and air.warnings
 
 
+def test_missile_overrides_everything_and_holds_while_it_blinks():
+    engine = Engine()
+    target = hostile(0, 6000, 0)
+    advice = advise(target, engine=engine, emitters=[Emitter(80, "MSL")])
+    assert advice.posture == "DEFEND" and advice.risk >= 0.9
+    assert advice.action == "missile at 3 o'clock: turn to 350 to put it on your beam"
+    assert not advice.unknown_emitters
+    assert advise(target, engine=engine, t=1.5).posture == "DEFEND"
+    assert advise(target, engine=engine, t=3).posture == "ENGAGE"
+
+
+def test_rwr_text_limits_what_it_can_match():
+    from wtadvisor import Site
+    ship = Site("destroyer", 0, 50000, 35000, False)
+    sam = Site("long-range SAM", 0, 20000, 60000, True)
+    fighter = hostile(0, 9000, 180)
+
+    def matched(label, *contacts):
+        advice = advise(*contacts, sites=[ship, sam], emitters=[Emitter(0, label)])
+        return ([a.track.kind for a in advice.contacts if a.emitting]
+                + [a.site.kind for a in advice.sites if a.emitting]
+                + [e.description for e in advice.unknown_emitters])
+    assert matched("M29", fighter) == [Kind.FIGHTER]
+    assert matched("M29") == ["Aircraft radar (M29)"]
+    assert matched("NVL", fighter) == ["destroyer"]
+    assert matched("SA10", fighter) == ["long-range SAM"]
+    assert matched("", fighter) == [Kind.FIGHTER]
+
+
+def test_recordings_from_before_labels_still_replay():
+    frame = next(frames()) | {"emitters": [10.0, [20.0, "NVL"]]}
+    assert snapshot_from(frame).emitters == [Emitter(10.0), Emitter(20.0, "NVL")]
+
+
 def test_scope_reading():
     np = pytest.importorskip("numpy")
     from wtadvisor.scopes import merge_baseline, read_b_scope, read_rwr

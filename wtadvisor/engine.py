@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from .model import Emitter, Kind, OwnShip, RadarHit, Side, Site, Snapshot, range_bearing, wrap180
 from .tracker import Track, Tracker
 
+SHIPS = ("aircraft carrier", "destroyer", "frigate")
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -41,6 +43,8 @@ class Settings:
     rwr_tolerance_deg: float = 12
     radar_tolerance_deg: float = 6
     radar_tolerance_range: float = 0.15
+    missile_risk: float = 0.9      # added while the RWR shows a missile
+    missile_hold_s: float = 2.0    # keep warning this long after its symbol goes, as it may blink
     tracked_risk: float = 0.45     # added while an RWR tracking lamp is lit
     low_speed_kmh: float = 350
     low_fuel_minutes: float = 5
@@ -148,6 +152,7 @@ class Engine:
         self.tracker = Tracker()
         self._target_id: int | None = None
         self._fuel = FuelGauge()
+        self._missile: tuple[float, float] | None = None  # when last seen, true bearing
 
     def update(self, snapshot: Snapshot) -> Advice | None:
         """Advice for this moment, or None when there is no player aircraft."""
@@ -156,10 +161,18 @@ class Engine:
         if own is None:
             self._target_id = None
             self._fuel.reset()
+            self._missile = None
             return None
         everyone = [self._geometry(own, t, snapshot.time_s) for t in tracks]
         unknown_radar = self._match_radar(everyone, snapshot.radar)
-        unknown_emitters = self._match_rwr(everyone, snapshot.emitters)
+        missiles = [e for e in snapshot.emitters if e.source == "missile"]
+        if missiles:
+            nearest_nose = min(missiles, key=lambda e: abs(wrap180(e.relative_deg)))
+            self._missile = snapshot.time_s, own.heading_deg + nearest_nose.relative_deg
+        elif self._missile and snapshot.time_s - self._missile[0] > self.settings.missile_hold_s:
+            self._missile = None
+        unknown_emitters = self._match_rwr(
+            everyone, [e for e in snapshot.emitters if e.source != "missile"])
         sites = self._assess_sites(own, snapshot.sites, everyone)
         unknown_emitters = self._match_site_emitters(sites, unknown_emitters)
 
@@ -174,8 +187,10 @@ class Engine:
         # An unmatched emitter may be friendly or far away, so it adds only a little.
         risk = _combine([a.risk for a in threats] + [0.15] * min(len(unknown_emitters), 3)
                         + self._site_risks(sites)
-                        + ([self.settings.tracked_risk] if snapshot.tracked_by else []))
+                        + ([self.settings.tracked_risk] if snapshot.tracked_by else [])
+                        + ([self.settings.missile_risk] if self._missile else []))
         warnings = [f"{kind} radar is tracking you" for kind in snapshot.tracked_by]
+        warnings += [f"{e.description} at {clock(e.relative_deg)}" for e in missiles]
         if reaching := sorted((s for s in sites if s.in_reach), key=lambda s: s.range_m):
             near = reaching[0]
             others = f" and {len(reaching) - 1} more" if len(reaching) > 1 else ""
@@ -192,6 +207,11 @@ class Engine:
             warnings.append(f"tank {own.fuel_fraction:.0%} full: plan the trip home")
 
         posture, action = self._decide(own, risk, threats, targets, unknown_emitters)
+        if self._missile:
+            bearing = self._missile[1]
+            posture = "DEFEND"
+            action = (f"missile at {clock(bearing - own.heading_deg)}: "
+                      f"turn to {self._beam(own, bearing):03d} to put it on your beam")
         if posture == "ENGAGE" and snapshot.tracked_by:
             posture, action = "CAUTION", f"a radar is tracking you; {action}"
         if posture == "CLEAR" and snapshot.tracked_by:
@@ -238,13 +258,18 @@ class Engine:
                 unknown.append(hit)
         return unknown
 
+    @staticmethod
+    def _could_be(emitter: Emitter, kind: Kind) -> bool:
+        return {"aircraft": kind.airborne, "SAM": kind is Kind.AIR_DEFENCE,
+                "naval": False}.get(emitter.source, kind is not Kind.GROUND)
+
     def _match_rwr(self, everyone: list[Assessment], emitters: list[Emitter]) -> list[Emitter]:
         """Attribute each emitter to the nearest plausible track along its bearing."""
         unknown = []
         for emitter in emitters:
             candidates = [
                 (a.track.side is not Side.HOSTILE, a.range_m, a.track.id, a) for a in everyone
-                if a.track.kind is not Kind.GROUND
+                if self._could_be(emitter, a.track.kind)
                 and abs(wrap180(a.relative_deg - emitter.relative_deg))
                 <= self.settings.rwr_tolerance_deg]
             if candidates:
@@ -289,8 +314,13 @@ class Engine:
         """An emitter with no live marker may be a known site that has us in reach."""
         unknown = []
         for emitter in emitters:
-            candidates = [a for a in sites if a.in_reach and abs(wrap180(
-                a.relative_deg - emitter.relative_deg)) <= self.settings.rwr_tolerance_deg]
+            source = emitter.source
+            candidates = [
+                a for a in sites if source != "aircraft"
+                and (a.site.kind in SHIPS if source == "naval"
+                     else a.in_reach and not (source == "SAM" and a.site.kind in SHIPS))
+                and abs(wrap180(a.relative_deg - emitter.relative_deg))
+                <= self.settings.rwr_tolerance_deg]
             if candidates:
                 match = min(candidates, key=lambda a: a.range_m)
                 if not match.emitting:
@@ -372,13 +402,17 @@ class Engine:
         self._target_id = targets[0].track.id if targets else None
         return targets
 
+    @staticmethod
+    def _beam(own: OwnShip, bearing_deg: float) -> int:
+        """The nearer heading that puts this bearing at 90 degrees."""
+        return round(min((bearing_deg + 90, bearing_deg - 90),
+                         key=lambda h: abs(wrap180(h - own.heading_deg)))) % 360
+
     def _decide(self, own, risk, threats, targets, unknown_emitters) -> tuple[str, str]:
         s = self.settings
         if risk >= s.defend_risk and threats:
             top = threats[0]
-            beam = min((top.bearing_deg + 90, top.bearing_deg - 90),
-                       key=lambda h: abs(wrap180(h - own.heading_deg)))
-            return "DEFEND", (f"turn to {round(beam) % 360:03d} to put the {top.track.kind.value} at "
+            return "DEFEND", (f"turn to {self._beam(own, top.bearing_deg):03d} to put the {top.track.kind.value} at "
                               f"{clock(top.relative_deg)} on your beam")
         if targets:
             best = targets[0]
@@ -390,6 +424,6 @@ class Engine:
         if threats and risk >= s.caution_risk:
             return "CAUTION", f"no good target; keep clear of {clock(threats[0].relative_deg)}"
         if unknown_emitters:
-            return "CAUTION", (f"radar emitter at {clock(unknown_emitters[0].relative_deg)} "
+            return "CAUTION", (f"{unknown_emitters[0].description} at {clock(unknown_emitters[0].relative_deg)} "
                                "with nothing on the map there")
         return "CLEAR", "no good target or serious threat on the map"

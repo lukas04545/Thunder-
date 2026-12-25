@@ -31,6 +31,20 @@ def with_range(text):
     return image
 
 
+def with_symbol(word, x, y):
+    """The RWR screenshot with another symbol, set in letters from the screenshots."""
+    image, radar = load("rwr.png"), load("radar_tws.png")
+    letters = {"M": image[60:74, 147:156].copy(), "2": image[60:74, 159:167].copy(),
+               "9": image[60:74, 170:178].copy(), "L": image[52:66, 218:226].copy(),
+               "N": image[52:66, 195:203].copy(), "V": image[52:66, 205:215].copy(),
+               "S": radar[3:17, 190:199]}
+    for letter in word:
+        glyph = letters[letter]
+        image[y:y + 14, x:x + glyph.shape[1]] = glyph
+        x += 11
+    return image
+
+
 def test_radar_screenshot():
     reading = read_screen(load("radar_tws.png"))
     assert reading.limits == (70, 37) and reading.rwr_box is None
@@ -44,6 +58,17 @@ def test_rwr_screenshot():
     reading = read_screen(load("rwr.png"))
     assert reading.radar_box is None and reading.tracked_by == []
     assert sorted(e.relative_deg for e in reading.emitters) == pytest.approx([3, 34], abs=2)
+    assert {e.label: e.source for e in reading.emitters} == {"M29": "aircraft", "NVL": "naval"}
+
+
+@pytest.mark.parametrize("scale", [0.75, 1, 1.5])
+def test_missile_symbol(scale):
+    image = cv2.resize(with_symbol("MSL", 80, 150), None, fx=scale, fy=scale,
+                       interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+    reading = read_screen(image)
+    missile, = [e for e in reading.emitters if e.source == "missile"]
+    assert missile.relative_deg == pytest.approx(-109, abs=3)
+    assert len(reading.emitters) == 3
 
 
 @pytest.mark.parametrize("text", ["74", "150", "35", "7"])
@@ -70,6 +95,7 @@ def test_both_on_a_full_screen_at_other_sizes(scale):
                         interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
     reading = read_screen(screen)
     assert sorted(e.relative_deg for e in reading.emitters) == pytest.approx([3, 34], abs=4)
+    assert {e.label for e in reading.emitters} == {"M29", "NVL"}
     assert reading.limits == (70, 37)
     assert reading.radar[0].relative_deg == pytest.approx(14, abs=1)
 
