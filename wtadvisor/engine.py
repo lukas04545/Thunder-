@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .model import Emitter, Kind, OwnShip, RadarHit, Side, Site, Snapshot, range_bearing, wrap180
 from .tracker import Track, Tracker
@@ -146,13 +146,15 @@ class FuelGauge:
         return None
 
 
-class RwrMemory:
-    """Keeps blinking RWR symbols and lamps alive between pings."""
+class ScopeMemory:
+    """Keeps blinking RWR symbols, lamps and radar contacts alive between pings."""
     SAME_DEG = 12.0
+    SAME_RANGE = 0.1
 
     def __init__(self) -> None:
         self._symbols: list[tuple[float, float, str]] = []  # last seen, true bearing, label
         self._lamps: dict[str, float] = {}
+        self._radar: list[tuple[float, float, RadarHit]] = []  # last seen, true bearing, hit
 
     def update(self, snapshot: Snapshot, hold_s: float) -> None:
         """Add what was seen within the last `hold_s` seconds to the snapshot."""
@@ -178,6 +180,15 @@ class RwrMemory:
         self._lamps = {name: t for name, t in self._lamps.items() if now - t <= hold_s}
         snapshot.tracked_by = list(self._lamps)
 
+        fresh = [(now, heading + hit.relative_deg, hit) for hit in snapshot.radar]
+        kept = [old for old in self._radar if now - old[0] <= hold_s and not any(
+            old[2].kind == hit.kind and abs(wrap180(old[1] - bearing)) <= self.SAME_DEG / 2
+            and abs(old[2].range_m - hit.range_m) <= max(500, self.SAME_RANGE * hit.range_m)
+            for _, bearing, hit in fresh)]
+        self._radar = fresh + kept
+        snapshot.radar = [replace(hit, relative_deg=wrap180(bearing - heading))
+                          for _, bearing, hit in self._radar]
+
 
 class Engine:
     def __init__(self, settings: Settings | None = None):
@@ -185,7 +196,7 @@ class Engine:
         self.tracker = Tracker()
         self._target_id: int | None = None
         self._fuel = FuelGauge()
-        self._rwr = RwrMemory()
+        self._scopes = ScopeMemory()
 
     def update(self, snapshot: Snapshot) -> Advice | None:
         """Advice for this moment, or None when there is no player aircraft."""
@@ -194,9 +205,9 @@ class Engine:
         if own is None:
             self._target_id = None
             self._fuel.reset()
-            self._rwr = RwrMemory()
+            self._scopes = ScopeMemory()
             return None
-        self._rwr.update(snapshot, self.settings.rwr_hold_s)
+        self._scopes.update(snapshot, self.settings.rwr_hold_s)
         everyone = [self._geometry(own, t, snapshot.time_s) for t in tracks]
         unknown_radar = self._match_radar(everyone, snapshot.radar)
         missiles = [e for e in snapshot.emitters if e.source == "missile"]
@@ -274,6 +285,9 @@ class Engine:
         """Mark tracks the radar also sees; return hits that match nothing on the map."""
         s, unknown = self.settings, []
         for hit in hits:
+            if hit.kind == "missile":  # the map never shows these
+                unknown.append(hit)
+                continue
             candidates = []
             for a in everyone:
                 angle = abs(wrap180(a.relative_deg - hit.relative_deg)) / s.radar_tolerance_deg

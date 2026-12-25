@@ -40,6 +40,7 @@
   #settings { position:absolute; z-index:1; inset:12px auto 62px 12px; width:360px; max-width:calc(100% - 24px);
               padding:4px 18px 18px; overflow-y:auto; background:var(--panel);
               border:1px solid var(--line); border-radius:8px }
+  #seen img { width:100%; display:block; margin:8px 0 6px } #seen { margin-bottom:14px } #seen small { color:var(--dim); font-size:13px }
   .set { padding:7px 0 } .set label { display:flex; justify-content:space-between; gap:12px }
   .set output { font-variant-numeric:tabular-nums; white-space:nowrap }
   .set input[type=range] { width:100%; margin:6px 0 0; accent-color:var(--blue) }
@@ -61,6 +62,8 @@
   </div>
   <div id="wait">Connecting…</div>
   <section id="settings" aria-label="Settings" hidden><div id="form"></div>
+    <div id="seen" hidden><h2>What it sees</h2><a id="seenLink" href="/scopes.png" target="_blank"><img id="seenImage" alt="The screen area it reads, with everything it found marked"></a>
+      <small>Yellow boxes: the displays. Pink circles: signals and contacts. Click to enlarge or save.</small></div>
     <button id="reset">Reset to defaults</button></section>
 </div>
 <aside>
@@ -148,7 +151,7 @@ function draw() {
   for (const r of data.radar) {
     const x = ox + Math.sin(rad(r.bearing)) * r.range * scale, y = oy - Math.cos(rad(r.bearing)) * r.range * scale;
     ctx.strokeStyle = SIDE.unknown; ctx.lineWidth = 2; ctx.strokeRect(x - 6, y - 6, 12, 12);
-    label('radar', x + 11, y + 4, SIDE.unknown);
+    label(r.missile ? 'missile' : 'radar', x + 11, y + 4, SIDE.unknown);
   }
   for (const c of data.contacts) {
     const x = X(c.x), y = Y(c.y);
@@ -241,7 +244,7 @@ function show(d) {
     (d.sites.length ? '. Not seen; may already be destroyed.' : '');
   $('sites').replaceChildren(...d.sites.filter(s => s.score > 0).slice(0, 5).map(s => siteRow(s)));
   const unknown = [...d.emitters.map(e => `${e.text} at ${e.clock}`),
-    ...d.radar.map(r => `Radar contact at ${r.clock}, ${(r.range / 1000).toFixed(1)} km: identify before firing`)];
+    ...d.radar.map(r => `${r.clock}: ${r.text}`)];
   $('extra').hidden = !unknown.length;
   $('unknown').replaceChildren(...unknown.map(t => el('div', t, 'row')));
   draw();
@@ -294,15 +297,18 @@ function fillForm({ spec, values, notes }) {
     else { input.value = value; input.oninput(); }
   }
 }
+$('seenImage').onload = () => { $('seen').hidden = false; };
+$('seenImage').onerror = () => { $('seen').hidden = true; };
+function refreshSeen() { $('seenImage').src = '/scopes.png?' + Date.now(); }
 function toggleSettings(open) {
   $('settings').hidden = !open; $('open').setAttribute('aria-expanded', open);
   $('open').textContent = open ? 'Close settings' : 'Settings';
-  if (open) options();
+  if (open) { options(); refreshSeen(); }
 }
 $('open').onclick = () => toggleSettings($('settings').hidden);
 $('reset').onclick = () => options('/options/reset', {});
 addEventListener('keydown', e => { if (e.key === 'Escape') toggleSettings(false); });
-setInterval(() => { if (!$('settings').hidden) options(); }, 1000);
+setInterval(() => { if (!$('settings').hidden) { options(); refreshSeen(); } }, 1000);
 
 async function poll() {
   let next;

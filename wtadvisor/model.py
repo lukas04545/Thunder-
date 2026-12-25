@@ -80,6 +80,14 @@ class Emitter:
 class RadarHit:
     relative_deg: float
     range_m: float
+    kind: str = ""  # "aircraft" or "missile", from its symbol
+
+    @property
+    def description(self) -> str:
+        where = f"{self.range_m / 1000:.1f} km"
+        if self.kind == "missile":
+            return f"Missile on your radar, {where} (could be your own)"
+        return f"Radar contact, {where}: identify before firing"
 
 
 @dataclass(frozen=True)

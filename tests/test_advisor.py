@@ -340,6 +340,21 @@ def test_blinking_rwr_is_held_for_a_second():
     assert len(step(3.2, Emitter(1, "M29"))[0]) == 2
 
 
+def test_radar_contacts_are_held_and_missiles_kept_apart():
+    engine = Engine()
+    fighter = hostile(0, 9000, 180)
+
+    def step(t, *hits):
+        return advise(fighter, engine=engine, t=t, radar=list(hits))
+    advice = step(0, RadarHit(1, 9000, "aircraft"), RadarHit(0, 9000, "missile"))
+    assert advice.targets[0].on_radar
+    assert [h.kind for h in advice.unknown_radar] == ["missile"]
+    assert step(0.8).targets[0].on_radar
+    advice = step(0.9, RadarHit(2, 8800, "aircraft"))  # the same one, moved: no double
+    assert [h.kind for h in advice.unknown_radar] == ["missile"]
+    assert not step(2.0).targets[0].on_radar
+
+
 def test_rwr_text_limits_what_it_can_match():
     from wtadvisor import Site
     ship = Site("destroyer", 0, 50000, 35000, False)

@@ -68,6 +68,20 @@ LETTERS = {
             584555648 585533658 586512668 587500588 588400588 598300389 597100179""",
 }
 
+# Radar symbols, taken from the icons beside the panel.
+SYMBOLS = {
+    "aircraft": """0000000330000000 0000000550000000 0000000660000000 0000000880000000 0000000990000000
+            0000000990000000 0000000990000000 0000004994000000 0000009999000000 0000049999400000
+            0000599999950000 0006999999996000 0089999999999800 0899999999999980 1999999999999991
+            0000005995000000 0000004994000000 0000007997000000 0000079999700000 0000896996980000
+            0000331991330000""",
+    "missile": """00011000 00033000 00077000 00199100 00099000 00099000 00199100 00099000
+            00199000 00299200 00799700 03999930 05999940 00199100 00199100 00599500
+            00199100 00199200 00199100 00399300 00399300 00799700 06988960 16665661""",
+}
+# Overlap needed, 0-1. Clutter reaches 0.2 as an aircraft but 0.7 as a missile, being thin too.
+SYMBOL_MATCH = {"aircraft": 0.62, "missile": 0.73}
+
 
 @dataclass
 class Reading:
@@ -85,9 +99,9 @@ class Reading:
         if not self.radar_box:
             radar = "not found"
         elif not self.limits:
-            radar = "found, but its range or angle numbers are unreadable"
+            radar = "found, but its edges or numbers are unreadable"
         else:
-            radar = (f"{len(self.radar)} contact(s), {self.limits[1]:g} km, "
+            radar = (f"found, {self.limits[1]:g} km, "
                      f"\N{PLUS-MINUS SIGN}{self.limits[0]:g}\N{DEGREE SIGN}")
         return f"RWR: {rwr}. Radar: {radar}."
 
@@ -235,88 +249,153 @@ def _read_rwr(green: np.ndarray, image: np.ndarray, ring, level: int, out: Readi
 # --- Radar -----------------------------------------------------------------------------
 
 def find_grid(labels: np.ndarray, blobs) -> tuple[int, int, int, int] | None:
-    """Left, top, right, bottom of the scan zone: a box with solid sides and bottom."""
+    """Left, top, right, bottom of the scan zone: a box with solid sides and bottom.
+
+    Labels can touch the box, so its sides are the outermost solid columns, not the blob's edges.
+    """
     best = None
     for i, x, y, w, h, _ in blobs:
-        if h < 100 or not 0.1 * h < w < 1.6 * h or (best and h <= best[3] - best[1]):
+        if h < 100 or (best and h <= best[3] - best[1]):
             continue
-        blob, edge = labels[y:y + h, x:x + w] == i, 4
-        if (blob[:, :edge].any(axis=1).mean() > 0.85 and blob[:, -edge:].any(axis=1).mean() > 0.85
-                and blob[-edge:].any(axis=0).mean() > 0.85):
-            best = x, y, x + w, y + h
+        blob = labels[y:y + h, x:x + w] == i
+        near = cv2.dilate(blob.astype(np.uint8), np.ones((1, 3))) > 0  # sides may slip a pixel
+        sides = np.flatnonzero(near.mean(axis=0) > 0.85)
+        if not len(sides):
+            continue
+        left, right = int(sides[0]), int(sides[-1]) + 1
+        if not 0.04 * h < right - left < 1.6 * h:
+            continue
+        rows = np.flatnonzero(near[:, left:left + 3].any(axis=1))
+        top, bottom = int(rows[0]), int(rows[-1]) + 1
+        if blob[max(0, bottom - 4):bottom, left:right].any(axis=0).mean() > 0.85:
+            best = x + left, y + top, x + right, y + bottom
     return best
 
 
-def _panel_edges(image: np.ndarray, grid) -> tuple[int, int]:
-    """The tinted panel spans the full azimuth range and can be wider than the scan zone.
+PANEL_ASPECT = 1.03  # width over height
 
-    Its edge is a jump in tint at the same column all the way down, whatever is behind it.
+
+def _panel_edges(image: np.ndarray, grid) -> tuple[list[int], list[int]]:
+    """Columns where the tinted panel might start and end, nearest to the scan zone first.
+
+    The panel spans the full azimuth range and can be wider than the zone. Its edge is a jump
+    in colour at the same column all the way down, but so is the edge of anything beside it.
     """
     left, top, right, bottom = grid
     height = bottom - top
     x0, x1 = max(0, left - 2 * height), min(image.shape[1], right + 2 * height)
-    strip = image[top + height // 20:bottom - height // 20, x0:x1].astype(np.float32)
-    tint = strip[..., 1] - strip[..., 0]
+    strip = image[top + height // 10:bottom - height // 20, x0:x1].astype(np.float32)
 
-    def edge(columns, sign):
-        best = (8.0, None)  # a weaker jump than this is scenery
+    def edges(columns):
+        jumps = []
         for x in columns:
-            if 3 <= x - x0 < strip.shape[1] - 3:
-                c = x - x0
-                jump = sign * np.median(tint[:, c:c + 3].mean(1) - tint[:, c - 3:c].mean(1))
-                best = max(best, (float(jump), x), key=lambda b: b[0])
-        return best[1]
+            c = x - x0
+            if 3 <= c <= strip.shape[1] - 3:
+                step = strip[:, c:c + 3].mean(axis=1) - strip[:, c - 3:c].mean(axis=1)
+                jumps.append((x, float(np.abs(np.median(step, axis=0)).sum())))
+        return [x for i, (x, jump) in enumerate(jumps)
+                if jump > 12 and jump == max(j for _, j in jumps[max(0, i - 3):i + 4])]
 
-    outer_left = edge(range(left - 6, x0, -1), 1)
-    outer_right = edge(range(right + 6, x1), -1)
-    return left if outer_left is None else outer_left, right if outer_right is None else outer_right
+    # The zone can also reach the panel's own edge.
+    return [left, *edges(range(left - 6, x0, -1))], [right, *edges(range(right + 6, x1))]
 
 
-def _read_radar(green: np.ndarray, image: np.ndarray, grid, level: int, out: Reading) -> None:
-    left, top, right, bottom = grid
-    p_left, p_right = _panel_edges(image, grid)
-    out.radar_box = (p_left, top, p_right, bottom)
-    height, width = bottom - top, p_right - p_left
+def _read_limits(green: np.ndarray, top: int, height: int, p_right: int,
+                 level: int) -> tuple[float, float] | None:
+    """Half angle and range from the labels at the panel's top right corner."""
     digit = 0.046 * height
 
     def strip(x0, y0, x1, y1):
         return green[max(0, int(y0)):int(y1), max(0, int(x0)):int(x1)]
     range_km = read_number(strip(p_right - 0.3 * height, top - 0.09 * height,
                                  p_right + 3, top - 1), digit)
-    half_angle = read_number(strip(max(right + 1, p_right - 0.16 * height) if right < p_right - 5
-                                   else p_right - 0.16 * height, top + 0.005 * height,
-                                   p_right - 3, top + 0.075 * height), digit)
-    if not range_km or not half_angle or not 10 <= half_angle <= 180:
-        return
-    out.limits = half_angle, range_km
+    corner = strip(p_right - 0.16 * height, top + 0.005 * height,
+                   p_right - 3, top + 0.075 * height).copy()
+    if not range_km or not corner.size:
+        return None
+    corner[:, (corner > level).mean(axis=0) > 0.95] = 0  # a side of the scan zone
+    half_angle = read_number(corner, digit)
+    return (half_angle, range_km) if half_angle and 10 <= half_angle <= 180 else None
 
-    lit = green[top:bottom, left:right] > level
-    for axis in (0, 1):  # grid lines and the sweep bar run the whole way across
-        lines = np.convolve(lit.mean(axis=axis) > 0.6, np.ones(3), "same") > 0
-        lit[(slice(None), lines) if axis == 0 else (lines, slice(None))] = False
-    lit = cv2.morphologyEx(lit.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5)))
+
+def _pose(symbol: np.ndarray, turn_deg: float = 0) -> np.ndarray:
+    """The symbol on a small canvas, centred and with a standard size, whatever its scale."""
+    weight = np.clip(symbol, 0, None).astype(np.float32)
+    weight /= weight.max() or 1
+    yy, xx = np.mgrid[:weight.shape[0], :weight.shape[1]]
+    total = weight.sum() or 1
+    cx, cy = (weight * xx).sum() / total, (weight * yy).sum() / total
+    spread = math.sqrt((weight * ((xx - cx) ** 2 + (yy - cy) ** 2)).sum() / total) or 1
+    move = cv2.getRotationMatrix2D((float(cx), float(cy)), turn_deg, 7 / spread)
+    move[:, 2] += 20 - cx, 20 - cy
+    return cv2.warpAffine(weight, move, (41, 41), flags=cv2.INTER_LINEAR)
+
+
+POSES = {kind: np.array([_pose(_pixels(rows), turn) for turn in range(0, 360, 6)])
+         for kind, rows in SYMBOLS.items()}
+
+
+def match_symbol(glow: np.ndarray) -> tuple[float, str]:
+    """How well a blob overlaps the best known symbol, at any size and heading."""
+    pose = _pose(glow)
+    return max((float((np.minimum(pose, known).sum(axis=(1, 2))
+                       / np.maximum(pose, known).sum(axis=(1, 2))).max()), kind)
+               for kind, known in POSES.items())
+
+
+def _erase_lines(lit: np.ndarray) -> None:
+    """Remove the grid and the sweep bar, which run the whole way across.
+
+    Where a symbol lies over a line, both sides of the line are lit; those pixels stay.
+    """
+    original = lit.copy()
+    for grid, before in ((lit, original), (lit.T, original.T)):
+        columns = np.flatnonzero(before.mean(axis=0) > 0.6)
+        for run in np.split(columns, np.flatnonzero(np.diff(columns) > 1) + 1):
+            if len(run):
+                first, last = run[0], run[-1] + 1
+                over = np.zeros(len(grid), bool)
+                if first > 0 and last < grid.shape[1]:
+                    over = before[:, first - 1] & before[:, last]
+                grid[:, first:last] &= over[:, None]
+
+
+def _read_radar(green: np.ndarray, image: np.ndarray, grid, level: int, out: Reading) -> None:
+    left, top, right, bottom = grid
+    height = bottom - top
+    lefts, rights = _panel_edges(image, grid)
+    p_right = rights[0]
+    for p_right in rights:  # the right one has the labels where they belong
+        if limits := _read_limits(green, top, height, p_right, level):
+            out.limits = limits
+            break
+    p_left = min(lefts, key=lambda x: abs(p_right - x - PANEL_ASPECT * height))
+    width = p_right - p_left
+    if abs(width - PANEL_ASPECT * height) > 0.08 * height:
+        out.limits = None  # not the panel this was written for
+    out.radar_box = (p_left, top, p_right, bottom)
+    if not out.limits:
+        return
+    half_angle, range_km = out.limits
+
+    zone = green[top:bottom, left:right]
+    lit = zone > level
+    # The angle labels sit in the top corners of the panel, inside a wide scan zone.
+    label_rows = slice(0, int(0.075 * height))
+    lit[label_rows, :max(0, int(p_left + 0.16 * height) - left)] = False
+    lit[label_rows, max(0, int(p_right - 0.12 * height) - left):] = False
+    _erase_lines(lit)
     labels, blobs = _components(lit)
-    bars = [b for b in blobs if b[3] <= max(3, 0.012 * width) and 2 * b[3] < b[4] < 0.1 * height]
-    for blob in blobs:
-        i, x, y, w, h, n = blob
-        if n < 5 or n > 0.03 * lit.size:
-            continue
-        # The cursor is a pair of upright bars side by side.
-        if blob in bars and any(o is not blob and abs(o[2] - y) <= 2 and abs(o[4] - h) <= 2
-                                for o in bars):
-            continue
-        # A contact is a bright head with a thinner line; only the head marks its place.
-        glow = np.where(labels[y:y + h, x:x + w] == i,
-                        np.clip(green[top + y:top + y + h, left + x:left + x + w], 0, None), 0)
-        rows = glow.sum(axis=1)
-        head = np.where(rows[:, None] >= 0.75 * np.percentile(rows, 95), glow, 0)
-        total = head.sum()
-        if not total:
-            continue
-        px = left + x + float((head.sum(axis=0) * np.arange(w)).sum() / total)
-        py = top + y + float((head.sum(axis=1) * np.arange(h)).sum() / total)
+    for i, x, y, w, h, n in blobs:
+        if not 0.03 * height < max(w, h) < 0.14 * height or n < 12 or max(w, h) > 5 * min(w, h):
+            continue  # wrong size, or a plain bar such as the cursor
+        glow = np.where(labels[y:y + h, x:x + w] == i, zone[y:y + h, x:x + w], 0)
+        score, kind = match_symbol(glow)
+        if score < SYMBOL_MATCH[kind]:
+            continue  # clutter
+        px, py = left + x + (w - 1) / 2, top + y + (h - 1) / 2
         out.radar.append(RadarHit((2 * (px - p_left) / (width - 1) - 1) * half_angle,
-                                  (bottom - 1 - py) / (height - 1) * range_km * 1000))
+                                  (bottom - 1 - py) / (height - 1) * range_km * 1000, kind))
         out.marks.append((px, py))
 
 
@@ -345,6 +424,15 @@ def annotate(image: np.ndarray, reading: Reading) -> np.ndarray:
     return picture
 
 
+def picture(image: np.ndarray, reading: Reading) -> bytes:
+    """A PNG of what was found, at most 1600 pixels wide."""
+    marked = annotate(image, reading)
+    scale = min(1.0, 1600 / marked.shape[1])
+    if scale < 1:
+        marked = cv2.resize(marked, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return cv2.imencode(".png", marked[..., ::-1])[1].tobytes()
+
+
 class AutoReader:
     """Reads the live screen, searching all of it only until both displays are found."""
 
@@ -359,6 +447,7 @@ class AutoReader:
         self._area: dict | None = None
         self._complete = False
         self._searched = -math.inf
+        self.last: tuple[np.ndarray, Reading] | None = None  # for showing what was seen
 
     def grab(self, area: dict) -> np.ndarray:
         shot = self._screen.grab(area)
@@ -368,7 +457,9 @@ class AutoReader:
         now = time.monotonic()
         reading = Reading()
         if self._area:
-            reading = read_screen(self.grab(self._area))
+            image = self.grab(self._area)
+            reading = read_screen(image)
+            self.last = image, reading
             if self._complete and reading.rwr_box and reading.radar_box:
                 return reading
         if now - self._searched >= self.SEARCH_EVERY_S:
@@ -386,6 +477,7 @@ class AutoReader:
             if best is None or found > best[0]:
                 best = found, reading, image, monitor
         found, reading, image, monitor = best
+        self.last = image, reading
         self._complete, self._area = found == 2, None
         if found:
             # Room for the labels round the radar and the lamps under the RWR.

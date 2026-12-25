@@ -111,7 +111,12 @@ rectangular radar panel. It reads:
   (missile) means DEFEND at once, `NVL` is matched only to ships, and `M29` and the like only
   to aircraft. Letters not seen in a screenshot yet are read as `?`. Symbols
   blink, so each is kept for 1 second after it was last seen (adjustable in Settings).
-- Radar: azimuth and range of each contact. Not friend or foe.
+- Radar: azimuth and range of each aircraft and missile symbol. Other marks are ignored as
+  clutter. Not friend or foe, and a missile may be your own.
+
+A symbol under the sweep bar or touching a cursor bar is missed until they separate.
+
+Settings shows a live picture of what it sees, with everything it found marked.
 
 `MSL` was tested with letters taken from other words, not a real missile warning. The lamps
 have only been seen unlit, and the digits 6 and 8 were inferred from the others, so

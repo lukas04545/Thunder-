@@ -40,8 +40,7 @@ def render(advice: Advice, colour: bool = False) -> str:
     for e in advice.unknown_emitters:
         lines.append(f"  {e.description} at {clock(e.relative_deg)}, not matched to the map")
     for h in advice.unknown_radar:
-        lines.append(f"  Radar contact at {clock(h.relative_deg)}, {h.range_m / 1000:.1f} km, "
-                     "not on the map: identify before firing")
+        lines.append(f"  {clock(h.relative_deg)}: {h.description}")
     return "\n".join(lines)
 
 
@@ -66,7 +65,7 @@ def detect(args) -> None:
     for e in reading.emitters:
         print(f"  {e.description} at {clock(e.relative_deg)} ({e.relative_deg:+.0f} deg)")
     for h in reading.radar:
-        print(f"  Radar contact at {h.relative_deg:+.0f} deg, {h.range_m / 1000:.1f} km")
+        print(f"  Radar: {h.kind} at {h.relative_deg:+.0f} deg, {h.range_m / 1000:.1f} km")
     args.output.mkdir(parents=True, exist_ok=True)
     for name, picture in (("scopes_seen.png", image), ("scopes_found.png", annotate(image, reading))):
         cv2.imwrite(str(args.output / name), picture[..., ::-1])
@@ -143,11 +142,12 @@ def show_in_browser(frames, session: Session, view, record=None) -> None:
         view.publish(to_json(*session.advise(frame)))
 
 
-def open_view(args, client: Client | None, options: Options):
+def open_view(args, client: Client | None, session: Session):
     from .web import WebView
     try:
         view = WebView(args.port, client.map_image if client else None,
-                       options, live=client is not None)
+                       session.options, live=client is not None,
+                       scope_image=session.scope_image)
     except OSError as error:
         raise SystemExit(f"Cannot use port {args.port} ({error}). Is wtadvisor already running? "
                          "Otherwise pick another with --port.") from error
@@ -183,7 +183,7 @@ def run(args) -> None:
         if not args.gui:
             show(frames, session, record, every_s=10 if args.command == "demo" else 0)
             return
-        view = open_view(args, client, options)
+        view = open_view(args, client, session)
         show_in_browser(frames, session, view, record)
         print("Finished; the page keeps the last moment until you press Ctrl+C.", flush=True)
         while True:

@@ -8,7 +8,7 @@ np = pytest.importorskip("numpy")
 cv2 = pytest.importorskip("cv2")
 
 from wtadvisor import Engine, OwnShip, Snapshot
-from wtadvisor.autoscope import read_screen
+from wtadvisor.autoscope import greenness, picture, read_screen
 
 SCREENS = Path(__file__).parent / "screens"
 # Where the digits of "37" and one of each other digit sit in the radar screenshot.
@@ -49,9 +49,64 @@ def test_radar_screenshot():
     reading = read_screen(load("radar_tws.png"))
     assert reading.limits == (70, 37) and reading.rwr_box is None
     assert reading.radar_box == pytest.approx((50, 40, 362, 343), abs=2)
-    hit, = reading.radar
-    assert hit.relative_deg == pytest.approx(14, abs=1)
-    assert hit.range_m == pytest.approx(34300, abs=500)
+    assert reading.radar == []  # the streak at the top is clutter, not a target
+
+
+# The aircraft and missile icons beside the panel, used as the symbols they stand for.
+ICONS = {"aircraft": (369, 138, 16, 21), "missile": (373, 208, 8, 24)}
+
+
+def add_symbol(image, kind, x, y, turn=0, scale=1.0):
+    """Draw the HUD's own icon centred on (x, y)."""
+    left, top, w, h = ICONS[kind]
+    icon = np.pad(np.clip(greenness(load("radar_tws.png"))[top:top + h, left:left + w] - 20, 0, None)
+                  .astype(np.float32), 14)
+    centre = (icon.shape[1] - 1) / 2, (icon.shape[0] - 1) / 2
+    icon = cv2.warpAffine(icon, cv2.getRotationMatrix2D(centre, turn, scale), icon.shape[::-1])
+    alpha = (icon / icon.max())[..., None]
+    y0, x0 = y - icon.shape[0] // 2, x - icon.shape[1] // 2
+    area = image[y0:y0 + icon.shape[0], x0:x0 + icon.shape[1]]
+    area[:] = area * (1 - alpha) + np.array([80, 220, 120]) * alpha
+
+
+@pytest.mark.parametrize("kind", ["aircraft", "missile"])
+@pytest.mark.parametrize("turn, scale", [(0, 1), (45, 1), (100, 0.8), (180, 1.4), (290, 1)])
+def test_radar_symbols(kind, turn, scale):
+    image = load("radar_tws.png")
+    add_symbol(image, kind, 265, 230, turn, scale)
+    hit, = read_screen(image).radar
+    assert hit.kind == kind
+    assert hit.relative_deg == pytest.approx(26.5, abs=1.5)
+    assert hit.range_m == pytest.approx(13700, abs=500)
+
+
+@pytest.mark.parametrize("x, y", [(217, 150), (240, 115), (206, 191)])
+def test_radar_symbol_over_grid_lines(x, y):
+    image = load("radar_tws.png")
+    add_symbol(image, "aircraft", x, y)
+    hit, = read_screen(image).radar
+    assert hit.kind == "aircraft"
+
+
+@pytest.mark.parametrize("beside", [(120, 120, 120), (255, 255, 255), (0, 0, 0)])
+def test_hard_edges_beside_the_panel(beside):
+    image = np.full((600, 900, 3), beside, np.uint8)
+    radar = load("radar_tws.png")
+    add_symbol(radar, "aircraft", 265, 230)
+    image[100:472, 200:607] = radar[:, 40:]  # as if another HUD element starts next to it
+    reading = read_screen(image)
+    assert reading.radar_box == pytest.approx((210, 140, 522, 443), abs=2)
+    assert reading.radar[0].relative_deg == pytest.approx(26.5, abs=1)
+
+
+def test_marks_that_are_not_symbols_are_ignored():
+    image = load("radar_tws.png")
+    green = 60, 186, 92
+    image[230:232, 240:254] = green            # dash
+    image[250:290, 262:265] = green            # streak
+    image[300:304, 240:244] = green            # dot
+    cv2.rectangle(image, (160, 220), (171, 231), green, 1)
+    assert read_screen(image).radar == []
 
 
 def test_rwr_screenshot():
@@ -73,14 +128,17 @@ def test_missile_symbol(scale):
 
 @pytest.mark.parametrize("text", ["74", "150", "35", "7"])
 def test_other_ranges(text):
-    reading = read_screen(with_range(text))
+    image = with_range(text)
+    add_symbol(image, "aircraft", 265, 191)
+    reading = read_screen(image)
     assert reading.limits == (70, int(text))
-    assert reading.radar[0].range_m == pytest.approx(34330 * int(text) / 37, rel=0.02)
+    assert reading.radar[0].range_m == pytest.approx(500 * int(text), rel=0.03)
 
 
 def test_unreadable_range_gives_no_contacts():
     image = load("radar_tws.png")
     image[20:38, 300:365] = 70
+    add_symbol(image, "aircraft", 265, 230)
     reading = read_screen(image)
     assert reading.radar_box and not reading.radar and "unreadable" in reading.status
 
@@ -89,7 +147,9 @@ def test_unreadable_range_gives_no_contacts():
 def test_both_on_a_full_screen_at_other_sizes(scale):
     rng = np.random.default_rng(1)
     screen = cv2.GaussianBlur(rng.integers(40, 160, (900, 1600, 3), np.uint8), (0, 0), 4)
-    screen[500:872, 100:547] = load("radar_tws.png")
+    radar = load("radar_tws.png")
+    add_symbol(radar, "aircraft", 265, 230)
+    screen[500:872, 100:547] = radar
     screen[550:865, 1200:1502] = load("rwr.png")
     screen = cv2.resize(screen, None, fx=scale, fy=scale,
                         interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
@@ -97,7 +157,9 @@ def test_both_on_a_full_screen_at_other_sizes(scale):
     assert sorted(e.relative_deg for e in reading.emitters) == pytest.approx([3, 34], abs=4)
     assert {e.label for e in reading.emitters} == {"M29", "NVL"}
     assert reading.limits == (70, 37)
-    assert reading.radar[0].relative_deg == pytest.approx(14, abs=1)
+    hit, = reading.radar
+    assert hit.kind == "aircraft" and hit.relative_deg == pytest.approx(26.5, abs=1.5)
+    assert picture(screen, reading).startswith(b"\x89PNG")
 
 
 def test_nothing_on_an_ordinary_picture():

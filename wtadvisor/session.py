@@ -94,6 +94,14 @@ class Session:
             except (SystemExit, OSError, ValueError, KeyError) as error:
                 self._failed("scopes", str(error))
 
+    def scope_image(self) -> bytes | None:
+        """A picture of what the automatic reader last saw and found."""
+        last = getattr(self._reader, "last", None)
+        if last is None:
+            return None
+        from .autoscope import picture
+        return picture(*last)
+
     def _read_scopes(self) -> dict:
         reading = self._reader.read()
         if self._scope_config:
@@ -102,7 +110,7 @@ class Session:
             emitters, hits = reading.emitters, reading.radar
             data = {"tracked_by": reading.tracked_by, "scope_status": reading.status}
         return data | {"emitters": [[e.relative_deg, e.label] for e in emitters],
-                       "radar": [[h.relative_deg, h.range_m] for h in hits]}
+                       "radar": [[h.relative_deg, h.range_m, h.kind] for h in hits]}
 
     def _note_rate(self, now: float, changed: bool) -> None:
         window = 5.0

@@ -48,6 +48,7 @@ def to_json(snapshot: Snapshot, advice: Advice | None) -> dict:
             "missiles": [own.heading_deg + e.relative_deg for e in snapshot.emitters
                          if e.source == "missile"],
             "radar": [{"bearing": own.heading_deg + h.relative_deg, "range": h.range_m,
+                       "text": h.description, "missile": h.kind == "missile",
                        "clock": clock(h.relative_deg)} for h in advice.unknown_radar]}
 
 
@@ -59,7 +60,8 @@ class _Server(ThreadingHTTPServer):
 
 class WebView:
     def __init__(self, port: int, map_image: Callable[[], bytes] | None = None,
-                 options: Options | None = None, live: bool = True):
+                 options: Options | None = None, live: bool = True,
+                 scope_image: Callable[[], bytes | None] | None = None):
         options = options or Options()
         self._body = json.dumps({"status": "starting"}).encode()
         view = self
@@ -73,6 +75,8 @@ class WebView:
                     self._send(view._body, "application/json")
                 elif path == "/options":
                     self._send_options()
+                elif path == "/scopes.png" and scope_image and (seen := scope_image()):
+                    self._send(seen, "image/png")
                 elif path == "/map.img" and map_image:
                     try:
                         self._send(map_image(), "application/octet-stream")
