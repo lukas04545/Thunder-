@@ -11,6 +11,7 @@ from typing import Callable
 
 from .engine import Advice, Assessment, clock
 from .model import Snapshot
+from .options import SPEC, Options
 
 PAGE = Path(__file__).with_name("page.html")
 
@@ -57,7 +58,9 @@ class _Server(ThreadingHTTPServer):
 
 
 class WebView:
-    def __init__(self, port: int, map_image: Callable[[], bytes] | None = None):
+    def __init__(self, port: int, map_image: Callable[[], bytes] | None = None,
+                 options: Options | None = None, live: bool = True):
+        options = options or Options()
         self._body = json.dumps({"status": "starting"}).encode()
         view = self
 
@@ -68,6 +71,8 @@ class WebView:
                     self._send(PAGE.read_bytes(), "text/html; charset=utf-8")
                 elif path == "/data":
                     self._send(view._body, "application/json")
+                elif path == "/options":
+                    self._send_options()
                 elif path == "/map.img" and map_image:
                     try:
                         self._send(map_image(), "application/octet-stream")
@@ -75,6 +80,30 @@ class WebView:
                         self.send_error(502)
                 else:
                     self.send_error(404)
+
+            def do_POST(self):
+                # Other websites can post here too, but not with this type unless we agree.
+                if self.headers.get("Content-Type") != "application/json":
+                    self.send_error(415)
+                    return
+                try:
+                    changes = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    if self.path == "/options":
+                        options.update(changes)
+                    elif self.path == "/options/reset":
+                        options.reset()
+                    else:
+                        self.send_error(404)
+                        return
+                except (TypeError, ValueError):
+                    self.send_error(400)
+                    return
+                self._send_options()
+
+            def _send_options(self) -> None:
+                spec = [item for item in SPEC if live or not item.get("live")]
+                self._send(json.dumps({"spec": spec, "values": options.values,
+                                       "notes": options.notes}).encode(), "application/json")
 
             def _send(self, body: bytes, content_type: str) -> None:
                 self.send_response(200)

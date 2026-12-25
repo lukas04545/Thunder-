@@ -9,10 +9,11 @@ import time
 import webbrowser
 from pathlib import Path
 
-from .api import Client, GameError, parse_frame
+from .api import Client, GameError
 from .demo import frames as demo_frames
-from .engine import Advice, Engine, Settings, clock
-from .model import Emitter, RadarHit
+from .engine import Advice, clock
+from .options import RATINGS, SAVED, Options
+from .session import Session, auto_reader
 
 COLOURS = {"DEFEND": "\033[1;31m", "CAUTION": "\033[1;33m", "ENGAGE": "\033[1;32m", "CLEAR": "\033[1m"}
 
@@ -42,26 +43,6 @@ def render(advice: Advice, colour: bool = False) -> str:
         lines.append(f"  Radar contact at {clock(h.relative_deg)}, {h.range_m / 1000:.1f} km, "
                      "not on the map: identify before firing")
     return "\n".join(lines)
-
-
-def snapshot_from(frame: dict, intel=None):
-    snapshot = parse_frame(frame, frame["t"])
-    snapshot.emitters = [Emitter(*e) if isinstance(e, list) else Emitter(e)
-                         for e in frame.get("emitters", [])]
-    snapshot.radar = [RadarHit(*hit) for hit in frame.get("radar", [])]
-    snapshot.tracked_by = frame.get("tracked_by", [])
-    snapshot.scope_status = frame.get("scope_status", "")
-    if intel:
-        intel.update(snapshot)
-    return snapshot
-
-
-def auto_reader():
-    try:
-        from .autoscope import AutoReader
-    except ImportError as error:
-        raise SystemExit("Reading the screen needs: pip install numpy mss opencv-python") from error
-    return AutoReader()
 
 
 def detect(args) -> None:
@@ -112,41 +93,7 @@ def measure_rate(args) -> None:
           f"({1000 * sorted(took)[len(took) // 2]:.0f} ms each)")
     print(f"New flight data: {changes['state'] / elapsed:.1f} times/s")
     print(f"New map positions: {changes['objects'] / elapsed:.1f} times/s")
-    print("Polling faster than the data changes gains nothing; set it with live --interval.")
-
-
-SCOPES_EVERY_S = 0.2  # reading the screen costs far more than asking the game
-
-
-def live_frames(args, client: Client):
-    reader, scope_data, scopes_at = None, {}, float("-inf")
-    if args.scopes == "auto":
-        reader = auto_reader()
-    elif args.scopes:
-        from .scopes import ScopeReader
-        reader = ScopeReader(args.scopes)
-    while True:
-        started = time.monotonic()
-        try:
-            frame = client.fetch()
-        except GameError as error:
-            yield {"error": str(error)}
-        else:
-            frame["t"] = started
-            if reader and started - scopes_at >= SCOPES_EVERY_S:
-                scopes_at = started
-                reading = reader.read()
-                if args.scopes == "auto":
-                    emitters, hits = reading.emitters, reading.radar
-                    scope_data = {"tracked_by": reading.tracked_by,
-                                  "scope_status": reading.status}
-                else:
-                    emitters, hits = reading
-                scope_data["emitters"] = [[e.relative_deg, e.label] for e in emitters]
-                scope_data["radar"] = [[h.relative_deg, h.range_m] for h in hits]
-            frame |= scope_data
-            yield frame
-        time.sleep(max(0.0, args.interval - (time.monotonic() - started)))
+    print("Polling faster than the data changes gains nothing; set it with live --polls.")
 
 
 def paced(frames, args):
@@ -159,7 +106,7 @@ def paced(frames, args):
         yield frame
 
 
-def show(frames, engine: Engine, record=None, every_s: float = 0, intel=None) -> None:
+def show(frames, session: Session, record=None, every_s: float = 0) -> None:
     """Redraws in place on a terminal; otherwise prints one block per update."""
     screen = sys.stdout.isatty()
     last = None
@@ -170,8 +117,7 @@ def show(frames, engine: Engine, record=None, every_s: float = 0, intel=None) ->
             if record:
                 record.write(json.dumps(frame) + "\n")
                 record.flush()
-            snapshot = snapshot_from(frame, intel)
-            advice = engine.update(snapshot)
+            snapshot, advice = session.advise(frame)
             text = render(advice, screen) if advice else f"waiting: {snapshot.status}"
             if snapshot.scope_status:
                 text += f"\n{snapshot.scope_status}"
@@ -185,7 +131,7 @@ def show(frames, engine: Engine, record=None, every_s: float = 0, intel=None) ->
         print(("\033[2J\033[H" if screen else "") + text, flush=True)
 
 
-def show_in_browser(frames, engine: Engine, view, record=None, intel=None) -> None:
+def show_in_browser(frames, session: Session, view, record=None) -> None:
     from .web import to_json
     for frame in frames:
         if "error" in frame:
@@ -194,14 +140,14 @@ def show_in_browser(frames, engine: Engine, view, record=None, intel=None) -> No
         if record:
             record.write(json.dumps(frame) + "\n")
             record.flush()
-        snapshot = snapshot_from(frame, intel)
-        view.publish(to_json(snapshot, engine.update(snapshot)))
+        view.publish(to_json(*session.advise(frame)))
 
 
-def open_view(args, client: Client | None):
+def open_view(args, client: Client | None, options: Options):
     from .web import WebView
     try:
-        view = WebView(args.port, client.map_image if client else None)
+        view = WebView(args.port, client.map_image if client else None,
+                       options, live=client is not None)
     except OSError as error:
         raise SystemExit(f"Cannot use port {args.port} ({error}). Is wtadvisor already running? "
                          "Otherwise pick another with --port.") from error
@@ -212,18 +158,17 @@ def open_view(args, client: Client | None):
 
 
 def run(args) -> None:
-    engine = Engine(Settings.for_role(args.role))
-    intel = None
-    if getattr(args, "nuclear", None) is not None:
-        from .intel import Intel, IntelError, load
-        try:
-            intel = Intel(load(), args.nuclear)
-        except IntelError as error:
-            raise SystemExit(str(error)) from error
+    options = Options(SAVED if args.gui else None)
+    scopes, rating = getattr(args, "scopes", None), getattr(args, "nuclear", None)
+    given = {"role": args.role, "polls_per_s": getattr(args, "polls", None),
+             "scopes": True if scopes else None,
+             "nuclear": None if rating is None else True, "battle_rating": rating}
+    options.values |= {key: value for key, value in given.items() if value is not None}
+    session = Session(options, None if scopes == "auto" else scopes, strict=not args.gui)
     client = Client(args.url) if args.command == "live" else None
     files, record = [], None
     if args.command == "live":
-        frames = live_frames(args, client)
+        frames = session.live_frames(client)
         if args.record:
             args.record.parent.mkdir(parents=True, exist_ok=True)
             record = args.record.open("w")
@@ -236,11 +181,10 @@ def run(args) -> None:
         frames = paced((json.loads(line) for line in recording), args)
     try:
         if not args.gui:
-            show(frames, engine, record, every_s=10 if args.command == "demo" else 0,
-                 intel=intel)
+            show(frames, session, record, every_s=10 if args.command == "demo" else 0)
             return
-        view = open_view(args, client)
-        show_in_browser(frames, engine, view, record, intel)
+        view = open_view(args, client, options)
+        show_in_browser(frames, session, view, record)
         print("Finished; the page keeps the last moment until you press Ctrl+C.", flush=True)
         while True:
             time.sleep(1)
@@ -249,12 +193,24 @@ def run(args) -> None:
             file.close()
 
 
+def _polls(text: str) -> float:
+    value = float(text)
+    if not 1 <= value <= 30:
+        raise argparse.ArgumentTypeError("must be from 1 to 30")
+    return value
+
+
+def _rating(text: str) -> float:
+    """The nearest real battle rating: they go up in thirds."""
+    return min(RATINGS, key=lambda rating: abs(rating - float(text)))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="wtadvisor", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     live = commands.add_parser("live", help="advise during a battle")
     live.add_argument("--url", default="http://127.0.0.1:8111")
-    live.add_argument("--interval", type=float, default=0.1, help="seconds between polls")
+    live.add_argument("--polls", type=_polls, metavar="N", help="game updates per second, 1-30 (10)")
     live.add_argument("--scopes", nargs="?", const="auto", metavar="CONFIG",
                       help="also read RWR and radar from the screen: found automatically, or "
                            "from the areas in a config file")
@@ -263,13 +219,13 @@ def main() -> None:
     replay = commands.add_parser("replay", help="re-run a recording")
     replay.add_argument("file", type=Path)
     for command in (live, replay):
-        command.add_argument("--nuclear", type=float, metavar="BR",
+        command.add_argument("--nuclear", type=_rating, metavar="BR",
                              help="Nuclear Escalation: add known enemy sites; BR is the top "
                                   "battle rating of the match, e.g. 13.0")
     for command in (live, demo, replay):
-        command.add_argument("--role", choices=["any", "air", "ground"], default="any",
+        command.add_argument("--role", choices=["any", "air", "ground"],
                              help="which targets to suggest")
-        command.add_argument("--gui", action="store_true", help="show a map in the browser")
+        command.add_argument("--gui", action="store_true", help="show a map and settings in the browser")
         command.add_argument("--port", type=int, default=8112, help="port for --gui")
         command.add_argument("--no-browser", action="store_true",
                              help="with --gui, only print the address")

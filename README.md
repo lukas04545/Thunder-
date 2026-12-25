@@ -58,9 +58,13 @@ Add `--gui` to any of these for a map in the browser: scroll to zoom. It opens
 http://127.0.0.1:8112, reachable only from the same PC. A demo or replay has a plain grid,
 because the map picture comes from the running game.
 
+The page's **Settings** button changes polling speed, RWR and radar reading, how long a signal
+is kept, Nuclear Escalation sites, target type and the warning levels while you fly. They are
+saved for the next `--gui` run; options given on the command line win for that run.
+
 It asks the game for data 10 times a second and reads the scopes 5 times a second.
 `python -m wtadvisor rate` measures how often the game's data really changes; adjust with
-`live --interval 0.05`.
+`live --polls 20`.
 
 Run it on the PC that runs the game. `live` without `--scopes` needs only Python.
 
@@ -106,7 +110,7 @@ rectangular radar panel. It reads:
 - RWR: the direction and text of each symbol, and the AI TRK and SAM TRK lamps. `MSL`
   (missile) means DEFEND at once, `NVL` is matched only to ships, and `M29` and the like only
   to aircraft. Letters not seen in a screenshot yet are read as `?`. Symbols
-  blink, so each is kept for 1 second after it was last seen (`rwr_hold_s` in `Settings`).
+  blink, so each is kept for 1 second after it was last seen (adjustable in Settings).
 - Radar: azimuth and range of each contact. Not friend or foe.
 
 `MSL` was tested with letters taken from other words, not a real missile warning. The lamps
@@ -126,9 +130,10 @@ own window, not over the game.
 ## Fuel
 
 Minutes left are estimated from how fast the fuel weight falls, so they appear after at
-least 20 seconds and lag throttle changes. A warning appears below 5 minutes.
+least 20 seconds and lag throttle changes. A warning appears below 5 minutes
+(adjustable in Settings).
 
 ## Tuning
 
-Weights and ranges are in `Settings` in `wtadvisor/engine.py`. They are hand-picked
+The page's settings cover the common ones. The other weights and ranges are in `Settings` in `wtadvisor/engine.py`. They are hand-picked
 starting points, not measured from battles; scores are for ranking, not probabilities.

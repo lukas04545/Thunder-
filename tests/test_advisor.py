@@ -8,8 +8,10 @@ import pytest
 
 from wtadvisor import (Client, Contact, Emitter, Engine, GameError, Kind, OwnShip, RadarHit,
                        Settings, Side, Snapshot, parse_frame)
-from wtadvisor.__main__ import render, snapshot_from
+from wtadvisor.__main__ import render
 from wtadvisor.demo import frames
+from wtadvisor.options import SPEC, Options
+from wtadvisor.session import Session, snapshot_from
 
 OWN = OwnShip(0, 0, heading_deg=0, speed_ms=250, ias_kmh=700, altitude_m=4000)
 
@@ -359,6 +361,72 @@ def test_rwr_text_limits_what_it_can_match():
 def test_recordings_from_before_labels_still_replay():
     frame = next(frames()) | {"emitters": [10.0, [20.0, "NVL"]]}
     assert snapshot_from(frame).emitters == [Emitter(10.0), Emitter(20.0, "NVL")]
+
+
+def test_options_are_checked_saved_and_restored(tmp_path):
+    path = tmp_path / "new" / "settings.json"
+    options = Options(path)
+    assert options.values == {item["key"]: item["default"] for item in SPEC}
+    options.update({"polls_per_s": 20, "role": "air", "nuclear": True, "battle_rating": 12.7})
+    assert Options(path).values == options.values
+    for bad in ({"polls_per_s": 0}, {"polls_per_s": "5"}, {"polls_per_s": True}, {"role": "x"},
+                {"nuclear": 1}, {"nope": 1}, [], {"polls_per_s": 5, "role": "x"}):
+        with pytest.raises(ValueError):
+            options.update(bad)
+    assert options["polls_per_s"] == 20
+    path.write_text('{"polls_per_s": 999, "gone": 1, "role": "ground"}')
+    assert (Options(path)["polls_per_s"], Options(path)["role"]) == (10, "ground")
+    path.write_text("broken")
+    assert Options(path)["role"] == "any"
+
+
+def test_changed_options_apply_to_the_next_frame():
+    options = Options()
+    session = Session(options)
+    all_frames = list(frames())
+    _, advice = session.advise(all_frames[0])
+    assert advice.targets
+    options.update({"role": "ground", "defend_pct": 20, "caution_pct": 10})
+    _, advice = session.advise(all_frames[60])
+    assert advice.posture == "DEFEND"
+    assert not any(a.track.kind.airborne for a in advice.targets)
+
+
+def test_a_setting_that_cannot_work_says_why(monkeypatch):
+    from wtadvisor import intel
+
+    def fail():
+        raise intel.IntelError("offline")
+    monkeypatch.setattr(intel, "load", fail)
+    options = Options()
+    options.update({"nuclear": True})
+    _, advice = Session(options).advise(next(frames()))
+    assert advice and "offline" in options.notes["nuclear"]
+    with pytest.raises(SystemExit):
+        Session(options, strict=True).advise(next(frames()))
+
+
+def test_options_over_http(tmp_path):
+    from wtadvisor.web import WebView
+    options = Options(tmp_path / "s.json")
+    view = WebView(0, options=options, live=False)
+
+    def post(body, path="/options", kind="application/json"):
+        request = urllib.request.Request(view.url + path, body.encode(), {"Content-Type": kind})
+        with urllib.request.urlopen(request) as response:
+            return json.loads(response.read())
+    try:
+        answer = post('{"rwr_hold_s": 2.5}')
+        assert answer["values"]["rwr_hold_s"] == options["rwr_hold_s"] == 2.5
+        assert "polls_per_s" not in {item["key"] for item in answer["spec"]}
+        for body, kind in (('{"rwr_hold_s": 99}', "application/json"), ("junk", "application/json"),
+                           ('{"rwr_hold_s": 3}', "text/plain")):  # what another site could send
+            with pytest.raises(urllib.error.HTTPError):
+                post(body, kind=kind)
+        assert options["rwr_hold_s"] == 2.5
+        assert post("{}", "/options/reset")["values"]["rwr_hold_s"] == 1
+    finally:
+        view.close()
 
 
 def test_scope_reading():

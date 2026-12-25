@@ -12,7 +12,7 @@
          background:var(--bg); color:var(--text); font:15px/1.45 "Segoe UI",system-ui,sans-serif }
   #stage { position:relative; min-height:0; overflow:hidden }
   canvas { position:absolute; inset:0; width:100%; height:100% }
-  #tools { position:absolute; left:12px; bottom:12px; display:flex; gap:6px }
+  #tools { position:absolute; z-index:1; flex-wrap:wrap; left:12px; bottom:12px; display:flex; gap:6px }
   button { font:inherit; min-width:38px; padding:5px 12px; color:var(--text); background:var(--panel);
            border:1px solid var(--line); border-radius:5px; cursor:pointer }
   button:hover { border-color:var(--dim) }
@@ -37,6 +37,17 @@
   #threats b { color:var(--red) } #targets b { color:var(--green) }
   #siteNote { color:var(--dim); font-size:13px; margin-bottom:4px } #sites b { color:var(--green) }
   #key { color:var(--dim); font-size:13px }
+  #settings { position:absolute; z-index:1; inset:12px auto 62px 12px; width:360px; max-width:calc(100% - 24px);
+              padding:4px 18px 18px; overflow-y:auto; background:var(--panel);
+              border:1px solid var(--line); border-radius:8px }
+  .set { padding:7px 0 } .set label { display:flex; justify-content:space-between; gap:12px }
+  .set output { font-variant-numeric:tabular-nums; white-space:nowrap }
+  .set input[type=range] { width:100%; margin:6px 0 0; accent-color:var(--blue) }
+  .set input[type=checkbox] { width:18px; height:18px; flex:none; accent-color:var(--blue) }
+  .set select { font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line);
+                border-radius:5px; padding:3px 6px }
+  .set small { display:block; color:var(--dim); font-size:13px } .set .note { color:var(--amber) }
+  .set :focus-visible { outline:2px solid var(--blue) }
   @media (max-width:800px) { body { grid-template-columns:1fr; grid-template-rows:55vh 1fr }
                              aside { border-left:0; border-top:1px solid var(--line) } }
 </style>
@@ -44,10 +55,13 @@
   <canvas id="map" aria-label="Tactical map"></canvas>
   <div id="tools">
     <button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button>
+    <button id="open" aria-expanded="false" aria-controls="settings">Settings</button>
     <button id="mode">Show whole map</button>
     <button id="known" hidden aria-pressed="true">Hide known sites</button>
   </div>
   <div id="wait">Connecting…</div>
+  <section id="settings" aria-label="Settings" hidden><div id="form"></div>
+    <button id="reset">Reset to defaults</button></section>
 </div>
 <aside>
   <div id="head"><span id="posture">–</span><span id="risk"></span></div>
@@ -232,6 +246,64 @@ function show(d) {
   $('unknown').replaceChildren(...unknown.map(t => el('div', t, 'row')));
   draw();
 }
+// --- Settings: the form is built from the list the server sends.
+let formBuilt = false;
+async function options(path = '/options', body) {
+  try {
+    const answer = await fetch(path, body && { method: 'POST', body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json' } });
+    if (answer.ok) fillForm(await answer.json());
+  } catch { /* the main view already says when wtadvisor has stopped */ }
+}
+function buildForm(spec) {
+  let group = null;
+  for (const item of spec) {
+    if (item.group !== group) $('form').append(el('h2', group = item.group));
+    const box = el('div', '', 'set'), label = el('label'), id = 'set-' + item.key;
+    label.htmlFor = id; label.append(el('span', item.label));
+    let input;
+    if (item.choices) {
+      input = el('select');
+      item.choices.forEach(([, text], i) => { const o = el('option', text); o.value = i; input.append(o); });
+      label.append(input); box.append(label);
+      input.onchange = () => options('/options', { [item.key]: item.choices[input.value][0] });
+    } else if (typeof item.default === 'boolean') {
+      input = el('input'); input.type = 'checkbox'; label.append(input); box.append(label);
+      input.onchange = () => options('/options', { [item.key]: input.checked });
+    } else {
+      input = el('input'); input.type = 'range';
+      input.min = item.min; input.max = item.max; input.step = item.step;
+      const shown = el('output'); label.append(shown); box.append(label, input);
+      input.oninput = () => { shown.textContent = `${+input.value} ${item.unit}`; };
+      input.onchange = () => options('/options', { [item.key]: +input.value });
+    }
+    input.id = id;
+    if (item.help) box.append(el('small', item.help));
+    const note = el('small', '', 'note'); note.id = 'note-' + item.key; box.append(note);
+    $('form').append(box);
+  }
+}
+function fillForm({ spec, values, notes }) {
+  if (!formBuilt) { buildForm(spec); formBuilt = true; }
+  for (const item of spec) {
+    const input = $('set-' + item.key), value = values[item.key];
+    $('note-' + item.key).textContent = notes[item.key] ?? '';
+    if (input.matches(':active')) continue;              // being dragged right now
+    if (item.choices) input.value = item.choices.findIndex(([v]) => v === value);
+    else if (typeof value === 'boolean') input.checked = value;
+    else { input.value = value; input.oninput(); }
+  }
+}
+function toggleSettings(open) {
+  $('settings').hidden = !open; $('open').setAttribute('aria-expanded', open);
+  $('open').textContent = open ? 'Close settings' : 'Settings';
+  if (open) options();
+}
+$('open').onclick = () => toggleSettings($('settings').hidden);
+$('reset').onclick = () => options('/options/reset', {});
+addEventListener('keydown', e => { if (e.key === 'Escape') toggleSettings(false); });
+setInterval(() => { if (!$('settings').hidden) options(); }, 1000);
+
 async function poll() {
   let next;
   try { next = await (await fetch('/data', { signal: AbortSignal.timeout(3000) })).json(); }
