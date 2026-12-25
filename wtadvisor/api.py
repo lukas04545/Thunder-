@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 import urllib.request
 
 from .model import Contact, Kind, OwnShip, Side, Snapshot, range_bearing
@@ -17,9 +18,12 @@ class GameError(Exception):
 
 
 class Client:
+    MAP_EVERY_S = 1.0  # the map's size and name hardly ever change
+
     def __init__(self, url: str = "http://127.0.0.1:8111", timeout_s: float = 1.0):
         self.url = url.rstrip("/")
         self.timeout_s = timeout_s
+        self._map: tuple[float, dict] | None = None  # when fetched, answer
         # A system proxy must never be used for localhost.
         self._open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
@@ -29,13 +33,18 @@ class Client:
 
     def fetch(self) -> dict:
         """Raw JSON from every endpoint, keyed as in ENDPOINTS."""
-        frame = {}
+        frame, now = {}, time.monotonic()
         for key, path in ENDPOINTS.items():
+            if key == "map" and self._map and now - self._map[0] < self.MAP_EVERY_S:
+                frame[key] = self._map[1]
+                continue
             try:
                 with self._open(f"{self.url}/{path}", timeout=self.timeout_s) as response:
                     frame[key] = json.loads(response.read().decode("utf-8", "replace"))
             except (OSError, ValueError) as error:
                 raise GameError(f"{self.url}/{path}: {error}") from error
+        if not self._map or frame["map"] is not self._map[1]:
+            self._map = now, frame["map"]
         return frame
 
 

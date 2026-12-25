@@ -81,9 +81,7 @@ class Reading:
 
     @property
     def status(self) -> str:
-        rwr = f"{len(self.emitters)} signal(s)" if self.rwr_box else "not found"
-        if self.rwr_box and self.tracked_by:
-            rwr += f", {' and '.join(self.tracked_by)} radar tracking"
+        rwr = "found" if self.rwr_box else "not found"  # no count: the symbols blink
         if not self.radar_box:
             radar = "not found"
         elif not self.limits:

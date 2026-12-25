@@ -237,7 +237,7 @@ async function poll() {
   try { next = await (await fetch('/data', { signal: AbortSignal.timeout(3000) })).json(); }
   catch { next = null; }
   if (next) show(next); else wait('wtadvisor has stopped. Start it again to reconnect.');
-  setTimeout(poll, 250);
+  setTimeout(poll, 100);
 }
 function setFollow(on) { follow = on; $('mode').textContent = on ? 'Show whole map' : 'Follow me'; draw(); }
 function zoom(factor) { if (follow) span = Math.min(200000, Math.max(4000, span * factor)); setFollow(true); }

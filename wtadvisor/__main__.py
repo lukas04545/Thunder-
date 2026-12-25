@@ -1,4 +1,4 @@
-"""War Thunder tactical advisor: python -m wtadvisor {live,demo,replay,detect,calibrate}"""
+"""War Thunder tactical advisor: python -m wtadvisor {live,demo,replay,detect,rate,calibrate}"""
 
 from __future__ import annotations
 
@@ -92,8 +92,34 @@ def detect(args) -> None:
         print(f"wrote {args.output / name}")
 
 
+def measure_rate(args) -> None:
+    """Poll flat out and count how often the game's answers really change."""
+    client = Client(args.url)
+    took, changes, last = [], {"state": 0, "objects": 0}, {}
+    print(f"Fly around for {args.seconds:g} s ...", flush=True)
+    started = time.monotonic()
+    while (now := time.monotonic()) - started < args.seconds:
+        try:
+            frame = client.fetch()
+        except GameError as error:
+            raise SystemExit(f"War Thunder is not answering: {error}") from error
+        took.append(time.monotonic() - now)
+        for key in changes:
+            changes[key] += key in last and frame[key] != last[key]
+            last[key] = frame[key]
+    elapsed = time.monotonic() - started
+    print(f"Possible: {len(took) / elapsed:.0f} polls/s "
+          f"({1000 * sorted(took)[len(took) // 2]:.0f} ms each)")
+    print(f"New flight data: {changes['state'] / elapsed:.1f} times/s")
+    print(f"New map positions: {changes['objects'] / elapsed:.1f} times/s")
+    print("Polling faster than the data changes gains nothing; set it with live --interval.")
+
+
+SCOPES_EVERY_S = 0.2  # reading the screen costs far more than asking the game
+
+
 def live_frames(args, client: Client):
-    reader = None
+    reader, scope_data, scopes_at = None, {}, float("-inf")
     if args.scopes == "auto":
         reader = auto_reader()
     elif args.scopes:
@@ -107,22 +133,33 @@ def live_frames(args, client: Client):
             yield {"error": str(error)}
         else:
             frame["t"] = started
-            if reader:
+            if reader and started - scopes_at >= SCOPES_EVERY_S:
+                scopes_at = started
                 reading = reader.read()
                 if args.scopes == "auto":
                     emitters, hits = reading.emitters, reading.radar
-                    frame["tracked_by"] = reading.tracked_by
-                    frame["scope_status"] = reading.status
+                    scope_data = {"tracked_by": reading.tracked_by,
+                                  "scope_status": reading.status}
                 else:
                     emitters, hits = reading
-                frame["emitters"] = [[e.relative_deg, e.label] for e in emitters]
-                frame["radar"] = [[h.relative_deg, h.range_m] for h in hits]
+                scope_data["emitters"] = [[e.relative_deg, e.label] for e in emitters]
+                scope_data["radar"] = [[h.relative_deg, h.range_m] for h in hits]
+            frame |= scope_data
             yield frame
         time.sleep(max(0.0, args.interval - (time.monotonic() - started)))
 
 
-def show(frames, engine: Engine, record=None, pace: float | None = None, every_s: float = 0,
-         intel=None) -> None:
+def paced(frames, args):
+    """Play frames at the speed they were recorded, unless the output is going to a file."""
+    last = None
+    for frame in frames:
+        if last is not None and (args.gui or sys.stdout.isatty()):
+            time.sleep(min(max(0.0, frame["t"] - last), 1.0))
+        last = frame["t"]
+        yield frame
+
+
+def show(frames, engine: Engine, record=None, every_s: float = 0, intel=None) -> None:
     """Redraws in place on a terminal; otherwise prints one block per update."""
     screen = sys.stdout.isatty()
     last = None
@@ -146,12 +183,9 @@ def show(frames, engine: Engine, record=None, pace: float | None = None, every_s
                 last = frame["t"]
                 text = f"--- t={frame['t']:.1f}\n{text}"
         print(("\033[2J\033[H" if screen else "") + text, flush=True)
-        if pace and screen:
-            time.sleep(pace)
 
 
-def show_in_browser(frames, engine: Engine, view, record=None, pace: float | None = None,
-                    intel=None) -> None:
+def show_in_browser(frames, engine: Engine, view, record=None, intel=None) -> None:
     from .web import to_json
     for frame in frames:
         if "error" in frame:
@@ -162,8 +196,6 @@ def show_in_browser(frames, engine: Engine, view, record=None, pace: float | Non
             record.flush()
         snapshot = snapshot_from(frame, intel)
         view.publish(to_json(snapshot, engine.update(snapshot)))
-        if pace:
-            time.sleep(pace)
 
 
 def open_view(args, client: Client | None):
@@ -189,26 +221,26 @@ def run(args) -> None:
         except IntelError as error:
             raise SystemExit(str(error)) from error
     client = Client(args.url) if args.command == "live" else None
-    files, record, pace = [], None, 0.25
+    files, record = [], None
     if args.command == "live":
-        frames, pace = live_frames(args, client), None
+        frames = live_frames(args, client)
         if args.record:
             args.record.parent.mkdir(parents=True, exist_ok=True)
             record = args.record.open("w")
             files.append(record)
     elif args.command == "demo":
-        frames = demo_frames()
+        frames = paced(demo_frames(), args)
     else:
         recording = args.file.open()
         files.append(recording)
-        frames = (json.loads(line) for line in recording)
+        frames = paced((json.loads(line) for line in recording), args)
     try:
         if not args.gui:
-            show(frames, engine, record, pace, every_s=10 if args.command == "demo" else 0,
+            show(frames, engine, record, every_s=10 if args.command == "demo" else 0,
                  intel=intel)
             return
         view = open_view(args, client)
-        show_in_browser(frames, engine, view, record, pace, intel)
+        show_in_browser(frames, engine, view, record, intel)
         print("Finished; the page keeps the last moment until you press Ctrl+C.", flush=True)
         while True:
             time.sleep(1)
@@ -222,7 +254,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     live = commands.add_parser("live", help="advise during a battle")
     live.add_argument("--url", default="http://127.0.0.1:8111")
-    live.add_argument("--interval", type=float, default=0.5, help="seconds between polls")
+    live.add_argument("--interval", type=float, default=0.1, help="seconds between polls")
     live.add_argument("--scopes", nargs="?", const="auto", metavar="CONFIG",
                       help="also read RWR and radar from the screen: found automatically, or "
                            "from the areas in a config file")
@@ -245,6 +277,9 @@ def main() -> None:
     check.add_argument("image", type=Path, nargs="?", help="a screenshot; default: the live screen")
     check.add_argument("--delay", type=int, default=5, help="seconds to switch to the game")
     check.add_argument("--output", type=Path, default=Path("logs"), help="folder for the pictures")
+    rate = commands.add_parser("rate", help="measure how fast the game updates its data")
+    rate.add_argument("--url", default="http://127.0.0.1:8111")
+    rate.add_argument("--seconds", type=float, default=10)
     calibrate = commands.add_parser("calibrate", help="save the empty scopes as the baseline")
     calibrate.add_argument("scopes", type=Path)
     args = parser.parse_args()
@@ -252,6 +287,9 @@ def main() -> None:
     try:
         if args.command == "detect":
             detect(args)
+            return
+        if args.command == "rate":
+            measure_rate(args)
             return
         if args.command == "calibrate":
             from .scopes import ScopeReader

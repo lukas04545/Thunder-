@@ -179,7 +179,12 @@ def test_client_over_http():
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
-    assert parse_frame(Client(url).fetch(), 0).own is not None
+    client = Client(url)
+    assert parse_frame(client.fetch(), 0).own is not None
+    bodies["/map_info.json"] = {"valid": False}
+    assert client.fetch()["map"] == frame["map"]  # asked for again only after a while
+    client.MAP_EVERY_S = 0
+    assert client.fetch()["map"] == {"valid": False}
     server.shutdown()
     server.server_close()
     with pytest.raises(GameError):
@@ -311,8 +316,26 @@ def test_missile_overrides_everything_and_holds_while_it_blinks():
     assert advice.posture == "DEFEND" and advice.risk >= 0.9
     assert advice.action == "missile at 3 o'clock: turn to 350 to put it on your beam"
     assert not advice.unknown_emitters
-    assert advise(target, engine=engine, t=1.5).posture == "DEFEND"
-    assert advise(target, engine=engine, t=3).posture == "ENGAGE"
+    assert advise(target, engine=engine, t=0.9).posture == "DEFEND"
+    assert advise(target, engine=engine, t=1.2).posture == "ENGAGE"
+
+
+def test_blinking_rwr_is_held_for_a_second():
+    engine = Engine()
+
+    def step(t, *emitters, heading=0, tracked=()):
+        own = OwnShip(0, 0, heading, 250, 700, 4000)
+        snapshot = Snapshot(t, own, emitters=list(emitters), tracked_by=list(tracked))
+        engine.update(snapshot)
+        return [(round(e.relative_deg), e.label) for e in snapshot.emitters], snapshot.tracked_by
+    assert step(0, Emitter(30, "M29"), tracked=["SAM"]) == ([(30, "M29")], ["SAM"])
+    assert step(0.5, heading=20) == ([(10, "M29")], ["SAM"])       # off, and we turned
+    assert step(0.9, Emitter(33, "M?9")) == ([(33, "M29")], ["SAM"])  # same symbol, half faded
+    assert step(1.8) == ([(33, "M29")], [])                        # counts from the last ping
+    assert step(2.0) == ([], [])
+    # Different symbols on nearly the same bearing stay apart.
+    assert len(step(3, Emitter(0, "M29"), Emitter(5, "MSL"))[0]) == 2
+    assert len(step(3.2, Emitter(1, "M29"))[0]) == 2
 
 
 def test_rwr_text_limits_what_it_can_match():

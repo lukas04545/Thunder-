@@ -44,7 +44,7 @@ class Settings:
     radar_tolerance_deg: float = 6
     radar_tolerance_range: float = 0.15
     missile_risk: float = 0.9      # added while the RWR shows a missile
-    missile_hold_s: float = 2.0    # keep warning this long after its symbol goes, as it may blink
+    rwr_hold_s: float = 1.0        # RWR symbols blink: drop one only after this long without it
     tracked_risk: float = 0.45     # added while an RWR tracking lamp is lit
     low_speed_kmh: float = 350
     low_fuel_minutes: float = 5
@@ -146,13 +146,46 @@ class FuelGauge:
         return None
 
 
+class RwrMemory:
+    """Keeps blinking RWR symbols and lamps alive between pings."""
+    SAME_DEG = 12.0
+
+    def __init__(self) -> None:
+        self._symbols: list[tuple[float, float, str]] = []  # last seen, true bearing, label
+        self._lamps: dict[str, float] = {}
+
+    def update(self, snapshot: Snapshot, hold_s: float) -> None:
+        """Add what was seen within the last `hold_s` seconds to the snapshot."""
+        now, heading = snapshot.time_s, snapshot.own.heading_deg
+        old = [s for s in self._symbols if now - s[0] <= hold_s]
+        seen = []
+        for emitter in snapshot.emitters:
+            bearing, label = heading + emitter.relative_deg, emitter.label
+            unread = not label or "?" in label
+            matches = [s for s in old if abs(wrap180(s[1] - bearing)) <= self.SAME_DEG
+                       and (unread or s[2] == label or not s[2] or "?" in s[2])]
+            if matches:
+                match = min(matches, key=lambda s: abs(wrap180(s[1] - bearing)))
+                old.remove(match)
+                if unread:  # half faded: keep the text from when it was clear
+                    label = match[2] or label
+            seen.append((now, bearing, label))
+        self._symbols = seen + old
+        # Stored as true bearings, so a held symbol stays put while we turn.
+        snapshot.emitters = [Emitter(wrap180(b - heading), text) for _, b, text in self._symbols]
+
+        self._lamps |= {name: now for name in snapshot.tracked_by}
+        self._lamps = {name: t for name, t in self._lamps.items() if now - t <= hold_s}
+        snapshot.tracked_by = list(self._lamps)
+
+
 class Engine:
     def __init__(self, settings: Settings | None = None):
         self.settings = settings or Settings()
         self.tracker = Tracker()
         self._target_id: int | None = None
         self._fuel = FuelGauge()
-        self._missile: tuple[float, float] | None = None  # when last seen, true bearing
+        self._rwr = RwrMemory()
 
     def update(self, snapshot: Snapshot) -> Advice | None:
         """Advice for this moment, or None when there is no player aircraft."""
@@ -161,16 +194,12 @@ class Engine:
         if own is None:
             self._target_id = None
             self._fuel.reset()
-            self._missile = None
+            self._rwr = RwrMemory()
             return None
+        self._rwr.update(snapshot, self.settings.rwr_hold_s)
         everyone = [self._geometry(own, t, snapshot.time_s) for t in tracks]
         unknown_radar = self._match_radar(everyone, snapshot.radar)
         missiles = [e for e in snapshot.emitters if e.source == "missile"]
-        if missiles:
-            nearest_nose = min(missiles, key=lambda e: abs(wrap180(e.relative_deg)))
-            self._missile = snapshot.time_s, own.heading_deg + nearest_nose.relative_deg
-        elif self._missile and snapshot.time_s - self._missile[0] > self.settings.missile_hold_s:
-            self._missile = None
         unknown_emitters = self._match_rwr(
             everyone, [e for e in snapshot.emitters if e.source != "missile"])
         sites = self._assess_sites(own, snapshot.sites, everyone)
@@ -188,7 +217,7 @@ class Engine:
         risk = _combine([a.risk for a in threats] + [0.15] * min(len(unknown_emitters), 3)
                         + self._site_risks(sites)
                         + ([self.settings.tracked_risk] if snapshot.tracked_by else [])
-                        + ([self.settings.missile_risk] if self._missile else []))
+                        + ([self.settings.missile_risk] if missiles else []))
         warnings = [f"{kind} radar is tracking you" for kind in snapshot.tracked_by]
         warnings += [f"{e.description} at {clock(e.relative_deg)}" for e in missiles]
         if reaching := sorted((s for s in sites if s.in_reach), key=lambda s: s.range_m):
@@ -207,11 +236,11 @@ class Engine:
             warnings.append(f"tank {own.fuel_fraction:.0%} full: plan the trip home")
 
         posture, action = self._decide(own, risk, threats, targets, unknown_emitters)
-        if self._missile:
-            bearing = self._missile[1]
+        if missiles:
+            relative = min((e.relative_deg for e in missiles), key=abs)
             posture = "DEFEND"
-            action = (f"missile at {clock(bearing - own.heading_deg)}: "
-                      f"turn to {self._beam(own, bearing):03d} to put it on your beam")
+            action = (f"missile at {clock(relative)}: turn to "
+                      f"{self._beam(own, own.heading_deg + relative):03d} to put it on your beam")
         if posture == "ENGAGE" and snapshot.tracked_by:
             posture, action = "CAUTION", f"a radar is tracking you; {action}"
         if posture == "CLEAR" and snapshot.tracked_by:

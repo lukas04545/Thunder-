@@ -58,6 +58,10 @@ Add `--gui` to any of these for a map in the browser: scroll to zoom. It opens
 http://127.0.0.1:8112, reachable only from the same PC. A demo or replay has a plain grid,
 because the map picture comes from the running game.
 
+It asks the game for data 10 times a second and reads the scopes 5 times a second.
+`python -m wtadvisor rate` measures how often the game's data really changes; adjust with
+`live --interval 0.05`.
+
 Run it on the PC that runs the game. `live` without `--scopes` needs only Python.
 
 ## Where the data comes from
@@ -101,7 +105,8 @@ rectangular radar panel. It reads:
 
 - RWR: the direction and text of each symbol, and the AI TRK and SAM TRK lamps. `MSL`
   (missile) means DEFEND at once, `NVL` is matched only to ships, and `M29` and the like only
-  to aircraft. Letters not seen in a screenshot yet are read as `?`.
+  to aircraft. Letters not seen in a screenshot yet are read as `?`. Symbols
+  blink, so each is kept for 1 second after it was last seen (`rwr_hold_s` in `Settings`).
 - Radar: azimuth and range of each contact. Not friend or foe.
 
 `MSL` was tested with letters taken from other words, not a real missile warning. The lamps
