@@ -88,6 +88,8 @@ class Snapshot:
     airfields: list[tuple[Side, float, float]] = field(default_factory=list)
     sites: list[Site] = field(default_factory=list)
     intel_status: str = ""
+    tracked_by: list[str] = field(default_factory=list)  # "air", "SAM": lit RWR lamps
+    scope_status: str = ""
     status: str = ""  # why `own` is missing
 
 

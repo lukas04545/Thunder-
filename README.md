@@ -65,7 +65,7 @@ Run it on the PC that runs the game. `live` without `--scopes` needs only Python
 | Source | Gives | Does not give |
 |---|---|---|
 | Local API, port 8111 | Your flight data; map markers with type, side and heading | Radar, RWR, enemy altitude or identity |
-| `--scopes` (reads your screen) | RWR directions; radar azimuth and range | Lock or launch warnings, emitter type |
+| `--scopes` (reads your screen) | RWR directions and tracking lamps; radar azimuth and range | Launch warnings, emitter type |
 
 Only markers the game shows you exist here. Modes that hide enemies on the map leave
 little to work with. **CLEAR does not mean safe**, and a launch warning always overrides
@@ -88,16 +88,26 @@ publishes a new version.
 
 ## Reading radar and RWR
 
-1. `pip install numpy mss`, and run the game in a borderless window.
-2. Copy `scopes.example.json` to `scopes.json`. Set each `region` to
-   `[left, top, width, height]` in screen pixels and `colour` to the symbol colour. The RWR
-   region must be a square centred on the scope. Delete a section you don't use.
-3. With both scopes empty, run `python -m wtadvisor calibrate scopes.json`, then check the
-   PNGs it writes.
-4. `python -m wtadvisor live --scopes scopes.json`
+    pip install numpy mss opencv-python
+    python -m wtadvisor detect                 # test: switch to the game within 5 seconds
+    python -m wtadvisor live --gui --scopes
 
-This needs third-person view and a rectangular B-scope radar display. `half_angle_deg` and
-`range_km` must match the radar's current scan and range settings.
+Both displays are found on the screen automatically, and the radar's range and angle limits
+are read from its labels, so changing range in flight is fine. `detect` saves
+`logs/scopes_found.png` with everything it found marked; it also takes a screenshot file.
+
+It needs a borderless window, third-person view, green symbols, a round RWR and the
+rectangular radar panel. It reads:
+
+- RWR: the direction of each symbol, and the AI TRK and SAM TRK lamps. Not the type of
+  emitter, nor launch warnings.
+- Radar: azimuth and range of each contact. Not friend or foe.
+
+The lamps have only been seen unlit, and the digits 6 and 8 were inferred from the others, so
+check those first. For other displays, set the areas by hand: copy `scopes.example.json` to
+`scopes.json`, set each `region` (`[left, top, width, height]`), `colour`, `half_angle_deg` and
+`range_km`, run `python -m wtadvisor calibrate scopes.json` with both displays empty, then use
+`--scopes scopes.json`.
 
 ## Fair play
 

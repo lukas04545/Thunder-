@@ -41,6 +41,7 @@ class Settings:
     rwr_tolerance_deg: float = 12
     radar_tolerance_deg: float = 6
     radar_tolerance_range: float = 0.15
+    tracked_risk: float = 0.45     # added while an RWR tracking lamp is lit
     low_speed_kmh: float = 350
     low_fuel_minutes: float = 5
     low_fuel: float = 0.05         # fraction of a full tank, used until the burn rate is known
@@ -172,8 +173,9 @@ class Engine:
 
         # An unmatched emitter may be friendly or far away, so it adds only a little.
         risk = _combine([a.risk for a in threats] + [0.15] * min(len(unknown_emitters), 3)
-                        + self._site_risks(sites))
-        warnings = []
+                        + self._site_risks(sites)
+                        + ([self.settings.tracked_risk] if snapshot.tracked_by else []))
+        warnings = [f"{kind} radar is tracking you" for kind in snapshot.tracked_by]
         if reaching := sorted((s for s in sites if s.in_reach), key=lambda s: s.range_m):
             near = reaching[0]
             others = f" and {len(reaching) - 1} more" if len(reaching) > 1 else ""
@@ -190,6 +192,10 @@ class Engine:
             warnings.append(f"tank {own.fuel_fraction:.0%} full: plan the trip home")
 
         posture, action = self._decide(own, risk, threats, targets, unknown_emitters)
+        if posture == "ENGAGE" and snapshot.tracked_by:
+            posture, action = "CAUTION", f"a radar is tracking you; {action}"
+        if posture == "CLEAR" and snapshot.tracked_by:
+            posture, action = "CAUTION", "a radar is tracking you; be ready to defend"
         if posture == "CLEAR" and reaching:
             posture, action = "CAUTION", "nothing spotted worth attacking"
         if not targets and posture != "DEFEND" and sites and sites[0].score > 0:

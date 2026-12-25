@@ -1,4 +1,4 @@
-"""War Thunder tactical advisor: python -m wtadvisor {live,demo,replay,calibrate}"""
+"""War Thunder tactical advisor: python -m wtadvisor {live,demo,replay,detect,calibrate}"""
 
 from __future__ import annotations
 
@@ -48,14 +48,54 @@ def snapshot_from(frame: dict, intel=None):
     snapshot = parse_frame(frame, frame["t"])
     snapshot.emitters = [Emitter(angle) for angle in frame.get("emitters", [])]
     snapshot.radar = [RadarHit(*hit) for hit in frame.get("radar", [])]
+    snapshot.tracked_by = frame.get("tracked_by", [])
+    snapshot.scope_status = frame.get("scope_status", "")
     if intel:
         intel.update(snapshot)
     return snapshot
 
 
+def auto_reader():
+    try:
+        from .autoscope import AutoReader
+    except ImportError as error:
+        raise SystemExit("Reading the screen needs: pip install numpy mss opencv-python") from error
+    return AutoReader()
+
+
+def detect(args) -> None:
+    """Try the automatic scope reading once and save a picture of what it found."""
+    reader = auto_reader() if args.image is None else None
+    import cv2
+    from .autoscope import annotate, read_screen
+    if reader:
+        for left in range(args.delay, 0, -1):
+            print(f"Switch to the game: reading the screen in {left} s ", end="\r", flush=True)
+            time.sleep(1)
+        print()
+        reading, image = reader.search()
+    else:
+        image = cv2.imread(str(args.image))
+        if image is None:
+            raise SystemExit(f"cannot open {args.image} as a picture")
+        image = image[..., ::-1]
+        reading = read_screen(image)
+    print(reading.status)
+    for e in reading.emitters:
+        print(f"  RWR signal at {clock(e.relative_deg)} ({e.relative_deg:+.0f} deg)")
+    for h in reading.radar:
+        print(f"  Radar contact at {h.relative_deg:+.0f} deg, {h.range_m / 1000:.1f} km")
+    args.output.mkdir(parents=True, exist_ok=True)
+    for name, picture in (("scopes_seen.png", image), ("scopes_found.png", annotate(image, reading))):
+        cv2.imwrite(str(args.output / name), picture[..., ::-1])
+        print(f"wrote {args.output / name}")
+
+
 def live_frames(args, client: Client):
     reader = None
-    if args.scopes:
+    if args.scopes == "auto":
+        reader = auto_reader()
+    elif args.scopes:
         from .scopes import ScopeReader
         reader = ScopeReader(args.scopes)
     while True:
@@ -67,7 +107,13 @@ def live_frames(args, client: Client):
         else:
             frame["t"] = started
             if reader:
-                emitters, hits = reader.read()
+                reading = reader.read()
+                if args.scopes == "auto":
+                    emitters, hits = reading.emitters, reading.radar
+                    frame["tracked_by"] = reading.tracked_by
+                    frame["scope_status"] = reading.status
+                else:
+                    emitters, hits = reading
                 frame["emitters"] = [e.relative_deg for e in emitters]
                 frame["radar"] = [[h.relative_deg, h.range_m] for h in hits]
             yield frame
@@ -89,6 +135,8 @@ def show(frames, engine: Engine, record=None, pace: float | None = None, every_s
             snapshot = snapshot_from(frame, intel)
             advice = engine.update(snapshot)
             text = render(advice, screen) if advice else f"waiting: {snapshot.status}"
+            if snapshot.scope_status:
+                text += f"\n{snapshot.scope_status}"
             if snapshot.intel_status:
                 text += f"\n{snapshot.intel_status}"
             if not screen:
@@ -174,7 +222,9 @@ def main() -> None:
     live = commands.add_parser("live", help="advise during a battle")
     live.add_argument("--url", default="http://127.0.0.1:8111")
     live.add_argument("--interval", type=float, default=0.5, help="seconds between polls")
-    live.add_argument("--scopes", type=Path, help="scope config; also reads RWR/radar from screen")
+    live.add_argument("--scopes", nargs="?", const="auto", metavar="CONFIG",
+                      help="also read RWR and radar from the screen: found automatically, or "
+                           "from the areas in a config file")
     live.add_argument("--record", type=Path, help="save every frame to this .jsonl file")
     demo = commands.add_parser("demo", help="simulated battle, no game needed")
     replay = commands.add_parser("replay", help="re-run a recording")
@@ -190,11 +240,18 @@ def main() -> None:
         command.add_argument("--port", type=int, default=8112, help="port for --gui")
         command.add_argument("--no-browser", action="store_true",
                              help="with --gui, only print the address")
+    check = commands.add_parser("detect", help="test the automatic RWR and radar reading")
+    check.add_argument("image", type=Path, nargs="?", help="a screenshot; default: the live screen")
+    check.add_argument("--delay", type=int, default=5, help="seconds to switch to the game")
+    check.add_argument("--output", type=Path, default=Path("logs"), help="folder for the pictures")
     calibrate = commands.add_parser("calibrate", help="save the empty scopes as the baseline")
     calibrate.add_argument("scopes", type=Path)
     args = parser.parse_args()
 
     try:
+        if args.command == "detect":
+            detect(args)
+            return
         if args.command == "calibrate":
             from .scopes import ScopeReader
             for path in ScopeReader(args.scopes).calibrate():

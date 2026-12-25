@@ -37,7 +37,7 @@ def to_json(snapshot: Snapshot, advice: Advice | None) -> dict:
             "contacts": [contact(a) for a in advice.contacts],
             "threats": [a.track.id for a in advice.threats],
             "targets": [a.track.id for a in advice.targets],
-            "intel": snapshot.intel_status,
+            "scopes": snapshot.scope_status, "intel": snapshot.intel_status,
             "sites": [{"x": a.site.east, "y": -a.site.north, "kind": a.site.kind,
                        "reach": a.site.threat_range_m, "exact": a.site.exact,
                        "inReach": a.in_reach, "emitting": a.emitting, "clock": clock(a.relative_deg),

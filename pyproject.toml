@@ -10,8 +10,8 @@ requires-python = ">=3.10"
 dependencies = ["jsbsim>=1.2"]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-xdist", "numpy"]
-scopes = ["numpy", "mss"]
+dev = ["pytest", "pytest-xdist", "numpy", "opencv-python"]
+scopes = ["numpy", "mss", "opencv-python"]
 
 [project.scripts]
 flightlab = "flightlab.__main__:main"

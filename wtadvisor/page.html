@@ -25,6 +25,7 @@
   .DEFEND { color:var(--red) } .CAUTION { color:var(--amber) } .ENGAGE { color:var(--green) }
   #action { margin:4px 0 12px; font-size:17px; min-height:3em }
   #action::first-letter { text-transform:uppercase }
+  #scopes { color:var(--dim); font-size:13px; margin-top:4px }
   #own { color:var(--dim); font-variant-numeric:tabular-nums }
   .warn { color:var(--amber); margin-top:6px }
   h2 { font-size:15px; margin:20px 0 4px; padding-bottom:5px; border-bottom:1px solid var(--line) }
@@ -52,6 +53,7 @@
   <div id="head"><span id="posture">–</span><span id="risk"></span></div>
   <div id="action"></div>
   <div id="own"></div>
+  <div id="scopes"></div>
   <div id="warnings"></div>
   <h2>Targets</h2><div id="targets"></div>
   <h2>Threats</h2><div id="threats"></div>
@@ -204,7 +206,7 @@ function rows(id, ids, value, reasons, none) {
 function wait(text) {
   data = null; $('wait').hidden = false; $('wait').textContent = text;
   $('posture').textContent = '–'; $('posture').className = '';
-  for (const id of ['risk', 'action', 'own', 'warnings', 'targets', 'threats']) $(id).replaceChildren();
+  for (const id of ['risk', 'action', 'own', 'scopes', 'warnings', 'targets', 'threats']) $(id).replaceChildren();
   $('extra').hidden = $('intel').hidden = $('known').hidden = true; draw();
 }
 function show(d) {
@@ -214,6 +216,7 @@ function show(d) {
   $('risk').textContent = 'Risk ' + pct(d.risk); $('action').textContent = d.action;
   $('own').textContent = `${Math.round(d.own.ias)} km/h IAS, ${Math.round(d.own.altitude)} m` +
     (d.fuelMinutes == null ? '' : `, fuel about ${Math.round(d.fuelMinutes)} min`);
+  $('scopes').textContent = d.scopes;
   $('warnings').replaceChildren(...d.warnings.map(t => el('div', t, 'warn')));
   rows('targets', d.targets, 'score', 'scoreReasons', 'No good target');
   rows('threats', d.threats, 'risk', 'riskReasons', 'None on the map');
