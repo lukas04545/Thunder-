@@ -140,6 +140,26 @@ def test_demo_runs_through_every_posture_that_matters():
     assert {"DEFEND", "ENGAGE"} <= seen
 
 
+def fly_fuel(start_kg, burn_kg_s, seconds, full_kg=4000):
+    engine = Engine()
+    for tick in range(seconds * 2 + 1):
+        fuel = int(start_kg - burn_kg_s * tick / 2)  # the game reports whole kilograms
+        own = OwnShip(0, 0, 0, 250, 700, 4000, fuel_kg=fuel, fuel_fraction=fuel / full_kg)
+        advice = advise(own=own, engine=engine, t=tick / 2)
+    return engine, advice
+
+
+def test_fuel_is_judged_by_minutes_not_tank_fraction():
+    _, advice = fly_fuel(540, 0.64, 60)  # 13% of a full tank, 13 minutes
+    assert advice.fuel_minutes == pytest.approx(13, abs=1)
+    assert not advice.warnings
+    engine, advice = fly_fuel(540, 3, 60)
+    assert advice.fuel_minutes == pytest.approx(2, abs=0.2)
+    assert "2 min" in advice.warnings[0]
+    refuelled = OwnShip(0, 0, 0, 0, 700, 0, fuel_kg=3000, fuel_fraction=0.75)
+    assert advise(own=refuelled, engine=engine, t=61).fuel_minutes is None
+
+
 def test_client_over_http():
     frame = next(frames())
     bodies = {"/state": frame["state"], "/indicators": frame["indicators"],

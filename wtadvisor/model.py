@@ -34,7 +34,8 @@ class OwnShip:
     speed_ms: float
     ias_kmh: float
     altitude_m: float  # above sea level, not above ground
-    fuel_fraction: float | None = None
+    fuel_kg: float | None = None
+    fuel_fraction: float | None = None  # of a full tank, not of the fuel taken
 
     @property
     def velocity(self) -> tuple[float, float]:

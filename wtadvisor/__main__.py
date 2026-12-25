@@ -19,6 +19,8 @@ COLOURS = {"DEFEND": "\033[1;31m", "CAUTION": "\033[1;33m", "ENGAGE": "\033[1;32
 def render(advice: Advice, colour: bool = False) -> str:
     on, off = (COLOURS[advice.posture], "\033[0m") if colour else ("", "")
     lines = [f"{on}{advice.posture}{off}  risk {advice.risk:.0%}  {advice.action}"]
+    if advice.fuel_minutes is not None:
+        lines.append(f"  fuel: about {advice.fuel_minutes:.0f} min at the current burn rate")
     lines += [f"  ! {warning}" for warning in advice.warnings]
     for title, items, value, reasons in (
             ("Threats", advice.threats, "risk", "risk_reasons"),

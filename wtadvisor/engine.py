@@ -6,6 +6,7 @@ Every score is 0-1 and carries the reasons behind it. Nothing here touches the g
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass, field
 
 from .model import Emitter, Kind, OwnShip, RadarHit, Side, Snapshot, range_bearing, wrap180
@@ -33,7 +34,8 @@ class Settings:
     radar_tolerance_deg: float = 6
     radar_tolerance_range: float = 0.15
     low_speed_kmh: float = 350
-    low_fuel: float = 0.15
+    low_fuel_minutes: float = 5
+    low_fuel: float = 0.05         # fraction of a full tank, used until the burn rate is known
 
     @classmethod
     def for_role(cls, role: str) -> Settings:
@@ -73,6 +75,7 @@ class Advice:
     unknown_emitters: list[Emitter]
     unknown_radar: list[RadarHit]
     warnings: list[str]
+    fuel_minutes: float | None = None  # at the recent burn rate
 
 
 def clock(relative_deg: float) -> str:
@@ -87,11 +90,37 @@ def _combine(risks) -> float:
     return 1.0 - safe
 
 
+class FuelGauge:
+    """Minutes left, from the fall in fuel weight: the API reports no time or flow."""
+    MIN_S, MAX_S, MIN_BURN_KG = 20.0, 120.0, 5.0  # the weight is coarse, so wait for a real drop
+
+    def __init__(self) -> None:
+        self._history: deque = deque()
+
+    def reset(self) -> None:
+        self._history.clear()
+
+    def update(self, now: float, fuel_kg: float | None) -> float | None:
+        if fuel_kg is None:
+            return None
+        if self._history and fuel_kg > self._history[-1][1] + 1:  # refuelled
+            self.reset()
+        self._history.append((now, fuel_kg))
+        while now - self._history[0][0] > self.MAX_S:
+            self._history.popleft()
+        # The shortest usable span follows throttle changes soonest.
+        for then, before in reversed(self._history):
+            if now - then >= self.MIN_S and before - fuel_kg >= self.MIN_BURN_KG:
+                return fuel_kg * (now - then) / (before - fuel_kg) / 60
+        return None
+
+
 class Engine:
     def __init__(self, settings: Settings | None = None):
         self.settings = settings or Settings()
         self.tracker = Tracker()
         self._target_id: int | None = None
+        self._fuel = FuelGauge()
 
     def update(self, snapshot: Snapshot) -> Advice | None:
         """Advice for this moment, or None when there is no player aircraft."""
@@ -99,6 +128,7 @@ class Engine:
         own = snapshot.own
         if own is None:
             self._target_id = None
+            self._fuel.reset()
             return None
         everyone = [self._geometry(own, t, snapshot.time_s) for t in tracks]
         unknown_radar = self._match_radar(everyone, snapshot.radar)
@@ -118,12 +148,16 @@ class Engine:
         if own.ias_kmh < self.settings.low_speed_kmh:
             warnings.append(f"slow ({own.ias_kmh:.0f} km/h IAS): little energy to defend with")
             risk = min(1.0, risk * 1.2)
-        if own.fuel_fraction is not None and own.fuel_fraction < self.settings.low_fuel:
-            warnings.append(f"fuel at {own.fuel_fraction:.0%}: plan the trip home")
+        minutes = self._fuel.update(snapshot.time_s, own.fuel_kg)
+        if minutes is not None:
+            if minutes < self.settings.low_fuel_minutes:
+                warnings.append(f"about {minutes:.0f} min of fuel left: plan the trip home")
+        elif own.fuel_fraction is not None and own.fuel_fraction < self.settings.low_fuel:
+            warnings.append(f"tank {own.fuel_fraction:.0%} full: plan the trip home")
 
         posture, action = self._decide(own, risk, threats, targets, unknown_emitters)
         return Advice(posture, risk, action, threats, targets,
-                      unknown_emitters, unknown_radar, warnings)
+                      unknown_emitters, unknown_radar, warnings, minutes)
 
     @staticmethod
     def _geometry(own: OwnShip, track: Track, now: float) -> Assessment:

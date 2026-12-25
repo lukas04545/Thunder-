@@ -114,5 +114,6 @@ def parse_frame(frame: dict, time_s: float) -> Snapshot:
                   speed_ms=state.get("TAS, km/h", 0.0) / 3.6,
                   ias_kmh=state.get("IAS, km/h", 0.0),
                   altitude_m=state.get("H, m", 0.0),
+                  fuel_kg=fuel,
                   fuel_fraction=fuel / full if fuel is not None and full else None)
     return Snapshot(time_s, own, contacts, map_id=map_id)

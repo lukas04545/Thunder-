@@ -87,6 +87,11 @@ called displaying enemy markers a fine line. Reading the screen goes beyond the 
 current rules or ask support first, especially about `--scopes`. Keep the output in its
 own window, not over the game.
 
+## Fuel
+
+Minutes left are estimated from how fast the fuel weight falls, so they appear after at
+least 20 seconds and lag throttle changes. A warning appears below 5 minutes.
+
 ## Tuning
 
 Weights and ranges are in `Settings` in `wtadvisor/engine.py`. They are hand-picked
