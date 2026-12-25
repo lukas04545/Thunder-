@@ -82,7 +82,7 @@ ignores the minimap. Very high zoom on a small map window may not be recognised.
 **Draw over the in-game map** puts the marks on the game's own map instead, or as well: known
 sites with SAM reach, RWR directions, radar contacts, and rings around the suggested target
 and top threat. It is a see-through window that passes clicks to the game, appears only while
-the map is open, and hides while you zoom or pan until the map holds still.
+the map is open, and follows zooming and panning.
 
 ## Where the data comes from
 

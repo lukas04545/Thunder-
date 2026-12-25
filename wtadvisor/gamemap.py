@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import sys
 import threading
+import time
 from typing import Callable, NamedTuple
 
 import cv2
@@ -25,6 +26,7 @@ class Place(NamedTuple):
 
 MAP_PX = 2048      # sizes the pictures are matched at
 SCREEN_PX = 1000
+TRACK_PX = 720
 MIN_MATCHES = 12
 MIN_HEIGHT = 0.45  # of the window: anything smaller is the minimap
 
@@ -35,12 +37,21 @@ def _grey(image: np.ndarray, size: int) -> tuple[np.ndarray, float]:
     return cv2.resize(grey, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA), scale
 
 
+def _even_light(grey: np.ndarray) -> np.ndarray:
+    """Local contrast only, so that a dimmed map compares well with the original."""
+    grey = grey.astype(np.float32)
+    mean = cv2.blur(grey, (31, 31))
+    spread = np.sqrt(np.maximum(cv2.blur(grey * grey, (31, 31)) - mean * mean, 4))
+    return np.clip(128 + 45 * (grey - mean) / spread, 0, 255).astype(np.uint8)
+
+
 class MapMatcher:
     def __init__(self, map_image: np.ndarray):
         self._map, _ = _grey(map_image, MAP_PX)
         self._points, self._features = cv2.SIFT_create(8000).detectAndCompute(self._map, None)
         self._screen_sift = cv2.SIFT_create(1500)
         self._matcher = cv2.BFMatcher()
+        self._move: np.ndarray | None = None  # map to screen pixels, for following it
 
     def find(self, screen: np.ndarray) -> Place | None:
         """The visible part of the map, or None when no large map is on this screen."""
@@ -64,11 +75,66 @@ class MapMatcher:
         area = self._shared_area(grey, move)
         if area is None or area[3] - area[1] < MIN_HEIGHT * grey.shape[0]:
             return None
-        (left, top, right, bottom), (height, width) = area, self._map.shape
-        x, y = move[0, 2], move[1, 2]
-        view = (float((left - x) / scale / width), float((top - y) / scale / height),
-                float((right - x) / scale / width), float((bottom - y) / scale / height))
-        return Place(view, tuple(round(v / shrunk) for v in (left, top, right - left, bottom - top)))
+        self._move = np.diag([scale / shrunk] * 2) @ [[1, 0, 0], [0, 1, 0]]
+        self._move[:, 2] = move[:, 2] / shrunk
+        return self._place(*(v / shrunk for v in area))
+
+    def follow(self, screen: np.ndarray, last: Place) -> Place | None:
+        """Where the map just seen at `last` has moved to; far quicker than find().
+
+        The map is drawn where it was and compared with the screen, so errors never add up.
+        None means it moved too far, or closed.
+        """
+        grey, shrunk = _grey(screen, TRACK_PX)
+        x, y, w, h = (round(v * shrunk) for v in last.box)
+        now = _even_light(grey[y:y + h, x:x + w])
+        move = self._move * shrunk
+        move[:, 2] -= x, y
+        for _ in range(2):  # the second pass confirms and refines the first
+            laid = _even_light(cv2.warpAffine(self._map, move, now.shape[::-1]))
+            points = cv2.goodFeaturesToTrack(laid, 150, 0.02, 12)
+            if points is None or len(points) < MIN_MATCHES:
+                return None
+            moved, ok, _ = cv2.calcOpticalFlowPyrLK(laid, now, points, None, winSize=(21, 21),
+                                                    maxLevel=4)
+            ok = ok.ravel() == 1
+            if ok.sum() < MIN_MATCHES:
+                return None
+            step, inliers = cv2.estimateAffinePartial2D(points[ok], moved[ok], method=cv2.RANSAC,
+                                                        ransacReprojThreshold=2)
+            if step is None or inliers.sum() < max(MIN_MATCHES, 0.4 * len(points)):
+                return None
+            scale = math.hypot(step[0, 0], step[1, 0])
+            if abs(step[1, 0]) > 0.02 * scale or step[0, 0] < 0:
+                return None
+            # The map never turns, so drop the last trace of rotation.
+            centre = points[ok].mean(axis=0).ravel()
+            shift = step[:, :2] @ centre + step[:, 2] - scale * centre
+            move = np.hstack([scale * move[:, :2], (scale * move[:, 2] + shift)[:, None]])
+        move[:, 2] += x, y
+        self._move = move / shrunk
+        left, top, width, height = last.box
+        return self._place(left, top, left + width, top + height)
+
+    def measure(self, screen: np.ndarray, last: Place) -> Place:
+        """The same place with its box corrected, as zooming can change the map window's size."""
+        grey, shrunk = _grey(screen, SCREEN_PX)
+        area = self._shared_area(grey, self._move * shrunk)
+        if area is None:
+            return last
+        left, top, right, bottom = (v / shrunk for v in area)
+        x, y, w, h = last.box
+        if max(abs(left - x), abs(top - y), abs(right - x - w), abs(bottom - y - h)) < 0.03 * h:
+            return last  # only noise
+        return self._place(left, top, right, bottom)
+
+    def _place(self, left: float, top: float, right: float, bottom: float) -> Place:
+        """What part of the map lies in this box of the screen."""
+        across, down = (self._move[i, i] * self._map.shape[1 - i] for i in (0, 1))
+        x, y = self._move[:, 2]
+        return Place((float((left - x) / across), float((top - y) / down),
+                      float((right - x) / across), float((bottom - y) / down)),
+                     tuple(round(v) for v in (left, top, right - left, bottom - top)))
 
     def _shared_area(self, grey: np.ndarray, move: np.ndarray) -> tuple[int, int, int, int] | None:
         """The box on screen where the picture really is the map laid over it."""
@@ -127,26 +193,20 @@ def is_game_title(title: str) -> bool:
     return title.startswith("War Thunder") and not any(b in title.lower() for b in browsers)
 
 
-def _aligned(a: Place, b: Place) -> bool:
-    """Whether both put the map at the same spot on screen, whatever part they found."""
-    def corners(place):
-        (left, top, right, bottom), (x, y, w, h) = place
-        across, down = w / (right - left), h / (bottom - top)  # pixels per whole map
-        return [(x + (u - left) * across, y + (v - top) * down)
-                for u, v in (a.view[:2], a.view[2:])]
-    return all(math.dist(p, q) < 8 for p, q in zip(corners(a), corners(b)))
-
-
 class MapWatcher:
     """Looks for the game's map in the background, so that slow matching delays nothing else."""
-    CLOSED_S, OPEN_S = 0.5, 0.15  # pause between looks
+    CLOSED_S, OPEN_S = 0.08, 0.01  # pause between looks
+    MEASURE_S = 0.5  # how often the edges of the map window are checked
+    LOST_S = 0.3     # frames caught in the middle of a zoom can be unreadable
 
     def __init__(self, load_image: Callable[[], bytes], grab: Callable | None = None):
         self._load_image, self._grab = load_image, grab
         self._wanted: str | None = None  # the map being played
         self._stop = threading.Event()
         self.place: Place | None = None  # in pixels of the whole desktop
-        self.steady = False  # not being zoomed or moved right now
+        self._last: Place | None = None   # the same, in pixels of the game window
+        self._before: np.ndarray | None = None  # thumbnail of the last picture searched
+        self._seen = self._searched = self._measured = -math.inf
         self.problem = ""
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -157,10 +217,6 @@ class MapWatcher:
     def view(self) -> View | None:
         place = self.place
         return place.view if place else None
-
-    def _see(self, place: Place | None) -> None:
-        before, self.place = self.place, place
-        self.steady = bool(before and place) and _aligned(before, place)
 
     def close(self) -> None:
         self._stop.set()
@@ -185,29 +241,49 @@ class MapWatcher:
         except Exception as error:  # no display, or mss is missing
             self.problem = f"Cannot read the screen: {error}"
             return
-        matcher, loaded, misses = None, None, 0
+        matcher, loaded = None, None
         while not self._stop.is_set():
             try:
                 if self._wanted != loaded:
-                    matcher, wanted = None, self._wanted
-                    self._see(None)
+                    self.place, matcher, wanted = None, None, self._wanted
                     data = np.frombuffer(self._load_image(), np.uint8)
                     image = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
                     if image is None:
                         raise ValueError("the game's map picture is unreadable")
                     matcher, loaded = MapMatcher(image[..., ::-1]), wanted
-                found = None
-                if matcher and (grabbed := grab()) is not None:
-                    picture, x, y = grabbed
-                    if found := matcher.find(picture):
-                        left, top, *size = found.box
-                        found = Place(found.view, (left + x, top + y, *size))
-                misses = 0 if found else misses + 1
-                if found or misses > 1:  # one miss can be a frame caught mid-zoom
-                    self._see(found)
+                    self._last, self._searched = None, -math.inf
+                if matcher:
+                    self._look(matcher, grab())
                 self.problem = ""
             except Exception as error:  # keep trying: the game may be loading or changing mode
-                self._see(None)
+                self.place = None
                 self.problem = f"Cannot match the map: {error}"
                 self._stop.wait(2)
-            self._stop.wait(self.OPEN_S if self.view else self.CLOSED_S)
+            self._stop.wait(self.OPEN_S if self.place else self.CLOSED_S)
+
+    def _look(self, matcher: MapMatcher, grabbed) -> None:
+        now = time.monotonic()
+        if grabbed is None:
+            self.place = self._last = None
+            return
+        picture, x, y = grabbed
+        found = None
+        if self._last:
+            found = matcher.follow(picture, self._last)
+            if found and now - self._measured > self.MEASURE_S:
+                found, self._measured = matcher.measure(picture, found), now
+        if not found:
+            # Opening the map changes the whole picture; otherwise a slow search can wait.
+            small = cv2.resize(picture, (32, 18), interpolation=cv2.INTER_AREA).astype(np.int16)
+            changed = self._before is None or np.abs(small - self._before).mean() > 12
+            if not (self._last or now - self._searched > (0.25 if changed else 1)):
+                return
+            self._before = small
+            found = matcher.find(picture)
+            self._searched = self._measured = time.monotonic()
+        if found:
+            self._last, self._seen = found, now
+            left, top, *size = found.box
+            self.place = Place(found.view, (left + x, top + y, *size))
+        elif self._last and now - self._seen > self.LOST_S:
+            self.place = self._last = None

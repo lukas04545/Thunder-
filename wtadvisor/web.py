@@ -61,7 +61,8 @@ class _Server(ThreadingHTTPServer):
 class WebView:
     def __init__(self, port: int, map_image: Callable[[], bytes] | None = None,
                  options: Options | None = None, live: bool = True,
-                 scope_image: Callable[[], bytes | None] | None = None):
+                 scope_image: Callable[[], bytes | None] | None = None,
+                 place: Callable[[], dict] = dict):
         options = options or Options()
         self._body = json.dumps({"status": "starting"}).encode()
         view = self
@@ -73,6 +74,8 @@ class WebView:
                     self._send(PAGE.read_bytes(), "text/html; charset=utf-8")
                 elif path == "/data":
                     self._send(view._body, "application/json")
+                elif path == "/place":  # straight from the watcher, not at the game's pace
+                    self._send(json.dumps(place()).encode(), "application/json")
                 elif path == "/options":
                     self._send_options()
                 elif path == "/scopes.png" and scope_image and (seen := scope_image()):

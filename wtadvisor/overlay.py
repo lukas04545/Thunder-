@@ -14,7 +14,8 @@ import urllib.request
 
 RED, GREEN, AMBER, GREY = "#ff6b5e", "#5fd38a", "#f2b84b", "#c3cace"
 CLEAR = "#010203"  # drawn as fully transparent
-EVERY_MS = 100
+EVERY_MS = 20      # for the map's position
+DATA_EVERY_S = 0.1  # for everything else
 GONE_S = 3.0  # quit this long after the advisor stops answering
 
 
@@ -26,7 +27,7 @@ def shapes(data: dict) -> list[tuple]:
     already shows are not repeated; the target and the threat only get a ring.
     """
     place = data.get("overlay")
-    if not place or not place["steady"] or not data.get("own"):
+    if not place or not data.get("own"):
         return []
     left, top, right, bottom = place["view"]
     width, height = place["box"][2:]
@@ -139,14 +140,21 @@ def main(url: str) -> None:
     if windows:
         _raise_untouchable(root)
     box, answered, shown = None, time.monotonic(), False
+    data, data_at, drawn = {}, -math.inf, None
+
+    def get(path):
+        with fetch(url + path, timeout=1) as response:
+            return json.loads(response.read())
 
     def tick():
-        nonlocal box, answered, shown
+        nonlocal box, answered, shown, data, data_at, drawn
         try:
-            with fetch(f"{url}/data", timeout=1) as response:
-                data = json.loads(response.read())
+            place = get("/place")["overlay"]
             answered = time.monotonic()
-        except (OSError, ValueError):
+            if place and answered - data_at > DATA_EVERY_S:
+                data, data_at = get("/data"), answered
+            data["overlay"] = place
+        except (OSError, ValueError, KeyError):
             data = {}
             if time.monotonic() - answered > GONE_S:
                 root.destroy()
@@ -157,7 +165,9 @@ def main(url: str) -> None:
         if wanted != box:
             box = wanted
             root.geometry(f"{box[2]}x{box[3]}+{box[0]}+{box[1]}")
-        _draw(canvas, items)
+        if items != drawn:
+            _draw(canvas, items)
+            drawn = items
         if windows and items and not shown:
             _raise_untouchable(root)
         shown = bool(items)

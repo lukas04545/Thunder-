@@ -238,8 +238,6 @@ function wait(text) {
 }
 function show(d) {
   if (!d.own) return wait('Waiting: ' + d.status);
-  if (!d.gameMap) { matched = null; override = false; }
-  else matched = matched ? matched.map((v, i) => v + (d.gameMap[i] - v) * 0.5) : d.gameMap;
   data = d; $('wait').hidden = true; loadMap(d.mapId);
   $('posture').textContent = d.posture; $('posture').className = d.posture;
   $('risk').textContent = 'Risk ' + pct(d.risk); $('action').textContent = d.action;
@@ -327,6 +325,16 @@ async function poll() {
   if (next) show(next); else wait('wtadvisor has stopped. Start it again to reconnect.');
   setTimeout(poll, 100);
 }
+async function pollPlace() {                       // the game's own map can move at any moment
+  let next = null;
+  if (data && data.matching) {
+    try { next = (await (await fetch('/place', { signal: AbortSignal.timeout(1000) })).json()).gameMap; }
+    catch { /* poll() reports it */ }
+  }
+  if (!next) override = false;
+  if (JSON.stringify(next) !== JSON.stringify(matched)) { matched = next; draw(); }
+  setTimeout(pollPlace, data && data.matching ? 25 : 500);
+}
 function setFollow(on) { follow = on; override = !!matched; $('mode').textContent = on ? 'Show whole map' : 'Follow me'; draw(); }
 function zoom(factor) { if (follow) span = Math.min(200000, Math.max(4000, span * factor)); setFollow(true); }
 $('in').onclick = () => zoom(0.7); $('out').onclick = () => zoom(1.4);
@@ -337,6 +345,6 @@ $('known').onclick = () => {
 };
 canvas.addEventListener('wheel', e => { e.preventDefault(); zoom(e.deltaY > 0 ? 1.15 : 0.87); }, { passive: false });
 new ResizeObserver(draw).observe(canvas);
-poll();
+poll(); pollPlace();
 </script>
 </html>

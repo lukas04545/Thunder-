@@ -51,6 +51,18 @@ def test_full_width_map(matcher):
     assert place.box == pytest.approx((0, 0, 1920, 1080), abs=30)
 
 
+def test_map_is_followed_through_a_zoom_without_drift(matcher):
+    view = 0.1, 0.1, 0.9, 0.9
+    place = matcher.find(screen(view))
+    for step in range(1, 15):
+        edge = 0.1 + 0.02 * step
+        view = edge, edge, 1 - edge, 1 - edge
+        place = matcher.follow(screen(view), place)
+        assert place, f"lost at step {step}"
+    assert place.view == pytest.approx(view, abs=0.05 * (view[2] - view[0]))
+    assert matcher.follow(screen(), place) is None  # closed
+
+
 def test_no_map_and_minimap_are_ignored(matcher):
     assert matcher.find(screen()) is None
     assert matcher.find(screen((0.25, 0.25, 0.75, 0.75), (20, 740, 320, 320))) is None
@@ -82,12 +94,9 @@ def test_watcher_opens_zooms_closes_and_survives_errors():
         wait_for(lambda: "still loading" in watcher.problem)
         shown["view"] = 0, 0, 1, 1
         wait_for(lambda: watcher.view and watcher.view[2] > 0.9)
-        wait_for(lambda: watcher.steady)
         assert watcher.place.box[0] == pytest.approx(520, abs=40)  # moved by the window's corner
         shown["view"] = 0.25, 0.25, 0.75, 0.75
         wait_for(lambda: watcher.view and watcher.view[2] < 0.8)
-        assert not watcher.steady
-        wait_for(lambda: watcher.steady)
         shown["view"] = "other window"
         wait_for(lambda: watcher.view is None)
         assert watcher.problem == "" and len(loads) == 2
@@ -108,7 +117,7 @@ def overlay_data(**changes):
     from wtadvisor.session import Session
     from wtadvisor.web import to_json
     data = to_json(*Session(Options()).advise(next(frames())))
-    place = {"view": [0.25, 0.25, 0.75, 0.75], "box": [100, 50, 1000, 1000], "steady": True}
+    place = {"view": [0.25, 0.25, 0.75, 0.75], "box": [100, 50, 1000, 1000]}
     return json.loads(json.dumps(data | {"overlay": place} | changes))
 
 
@@ -124,9 +133,6 @@ def test_overlay_marks_line_up_with_the_map():
     assert ("circle", GREEN, 3) in {s[:3] for s in drawn}
 
 
-def test_overlay_is_empty_unless_the_map_is_open_and_still():
+def test_overlay_is_empty_unless_the_map_is_open():
     assert shapes({}) == shapes({"status": "waiting"}) == shapes(overlay_data(overlay=None)) == []
-    data = overlay_data()
-    assert shapes(data)
-    data["overlay"]["steady"] = False
-    assert shapes(data) == []
+    assert shapes(overlay_data())

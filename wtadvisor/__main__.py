@@ -139,7 +139,7 @@ def show_in_browser(frames, session: Session, view, record=None) -> None:
         if record:
             record.write(json.dumps(frame) + "\n")
             record.flush()
-        view.publish(to_json(*session.advise(frame)) | session.page_extras())
+        view.publish(to_json(*session.advise(frame)) | {"matching": session.page_extras()["matching"]})
 
 
 def open_view(args, client: Client | None, session: Session):
@@ -147,7 +147,7 @@ def open_view(args, client: Client | None, session: Session):
     try:
         view = WebView(args.port, client.map_image if client else None,
                        session.options, live=client is not None,
-                       scope_image=session.scope_image)
+                       scope_image=session.scope_image, place=session.page_extras)
     except OSError as error:
         raise SystemExit(f"Cannot use port {args.port} ({error}). Is wtadvisor already running? "
                          "Otherwise pick another with --port.") from error

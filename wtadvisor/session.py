@@ -146,8 +146,9 @@ class Session:
     def page_extras(self) -> dict:
         """The part of the map open in game, for the page and for the overlay."""
         place = self._watcher.place if self._watcher else None
-        return {"gameMap": place.view if place and self._map_wanted[0] else None,
-                "overlay": {"view": place.view, "box": place.box, "steady": self._watcher.steady}
+        return {"matching": self._map_wanted[0],
+                "gameMap": place.view if place and self._map_wanted[0] else None,
+                "overlay": {"view": place.view, "box": place.box}
                 if place and self._map_wanted[1] else None}
 
     def scope_image(self) -> bytes | None:
