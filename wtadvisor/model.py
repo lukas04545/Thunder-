@@ -73,6 +73,7 @@ class Snapshot:
     emitters: list[Emitter] = field(default_factory=list)
     radar: list[RadarHit] = field(default_factory=list)
     map_id: object = None
+    map_size: tuple[float, float] | None = None
     status: str = ""  # why `own` is missing
 
 

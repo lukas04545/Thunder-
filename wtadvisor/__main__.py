@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 import time
+import webbrowser
 from pathlib import Path
 
 from .api import Client, GameError, parse_frame
@@ -45,8 +46,8 @@ def snapshot_from(frame: dict):
     return snapshot
 
 
-def live_frames(args):
-    client, reader = Client(args.url), None
+def live_frames(args, client: Client):
+    reader = None
     if args.scopes:
         from .scopes import ScopeReader
         reader = ScopeReader(args.scopes)
@@ -90,6 +91,64 @@ def show(frames, engine: Engine, record=None, pace: float | None = None, every_s
             time.sleep(pace)
 
 
+def show_in_browser(frames, engine: Engine, view, record=None, pace: float | None = None) -> None:
+    from .web import to_json
+    for frame in frames:
+        if "error" in frame:
+            view.publish({"status": f"War Thunder is not answering ({frame['error']})"})
+            continue
+        if record:
+            record.write(json.dumps(frame) + "\n")
+            record.flush()
+        snapshot = snapshot_from(frame)
+        view.publish(to_json(snapshot, engine.update(snapshot)))
+        if pace:
+            time.sleep(pace)
+
+
+def open_view(args, client: Client | None):
+    from .web import WebView
+    try:
+        view = WebView(args.port, client.map_image if client else None)
+    except OSError as error:
+        raise SystemExit(f"Cannot use port {args.port} ({error}). Is wtadvisor already running? "
+                         "Otherwise pick another with --port.") from error
+    print(f"Showing at {view.url} (Ctrl+C here to stop)", flush=True)
+    if not args.no_browser:
+        webbrowser.open(view.url)
+    return view
+
+
+def run(args) -> None:
+    engine = Engine(Settings.for_role(args.role))
+    client = Client(args.url) if args.command == "live" else None
+    files, record, pace = [], None, 0.25
+    if args.command == "live":
+        frames, pace = live_frames(args, client), None
+        if args.record:
+            args.record.parent.mkdir(parents=True, exist_ok=True)
+            record = args.record.open("w")
+            files.append(record)
+    elif args.command == "demo":
+        frames = demo_frames()
+    else:
+        recording = args.file.open()
+        files.append(recording)
+        frames = (json.loads(line) for line in recording)
+    try:
+        if not args.gui:
+            show(frames, engine, record, pace, every_s=10 if args.command == "demo" else 0)
+            return
+        view = open_view(args, client)
+        show_in_browser(frames, engine, view, record, pace)
+        print("Finished; the page keeps the last moment until you press Ctrl+C.", flush=True)
+        while True:
+            time.sleep(1)
+    finally:
+        for file in files:
+            file.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="wtadvisor", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -104,6 +163,10 @@ def main() -> None:
     for command in (live, demo, replay):
         command.add_argument("--role", choices=["any", "air", "ground"], default="any",
                              help="which targets to suggest")
+        command.add_argument("--gui", action="store_true", help="show a map in the browser")
+        command.add_argument("--port", type=int, default=8112, help="port for --gui")
+        command.add_argument("--no-browser", action="store_true",
+                             help="with --gui, only print the address")
     calibrate = commands.add_parser("calibrate", help="save the empty scopes as the baseline")
     calibrate.add_argument("scopes", type=Path)
     args = parser.parse_args()
@@ -114,18 +177,7 @@ def main() -> None:
             for path in ScopeReader(args.scopes).calibrate():
                 print(f"wrote {path}: check that it shows exactly the scope")
             return
-        engine = Engine(Settings.for_role(args.role))
-        if args.command == "demo":
-            show(demo_frames(), engine, pace=0.25, every_s=10)
-        elif args.command == "replay":
-            with args.file.open() as fh:
-                show((json.loads(line) for line in fh), engine, pace=0.25)
-        elif args.record:
-            args.record.parent.mkdir(parents=True, exist_ok=True)
-            with args.record.open("w") as fh:
-                show(live_frames(args), engine, record=fh)
-        else:
-            show(live_frames(args), engine)
+        run(args)
     except KeyboardInterrupt:
         pass
 

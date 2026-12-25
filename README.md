@@ -54,6 +54,10 @@ never sends input to the game.
     python -m wtadvisor live                         # while in a battle; --role air|ground
     python -m wtadvisor live --record logs/a.jsonl   # then: python -m wtadvisor replay logs/a.jsonl
 
+Add `--gui` to any of these for a map in the browser: scroll to zoom. It opens
+http://127.0.0.1:8112, reachable only from the same PC. A demo or replay has a plain grid,
+because the map picture comes from the running game.
+
 Run it on the PC that runs the game. `live` without `--scopes` needs only Python.
 
 ## Where the data comes from

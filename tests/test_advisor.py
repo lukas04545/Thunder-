@@ -1,5 +1,7 @@
 import json
 import threading
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -182,6 +184,32 @@ def test_client_over_http():
     server.server_close()
     with pytest.raises(GameError):
         Client(url).fetch()
+
+
+def test_web_view():
+    from wtadvisor.web import WebView, to_json
+    engine = Engine()
+    snapshot = snapshot_from(next(frames()))
+    snapshot.radar.append(RadarHit(-120, 3000))
+    view = WebView(0, lambda: b"picture")
+    try:
+        view.publish(to_json(snapshot, engine.update(snapshot)))
+
+        def get(path):
+            with urllib.request.urlopen(view.url + path) as response:
+                return response.read()
+        data = json.loads(get("/data"))
+        assert data["own"]["x"] == data["own"]["y"] == 32768
+        assert len(data["contacts"]) == 4 and data["mapSize"] == [65536, 65536]
+        assert {*data["threats"], *data["targets"]} <= {c["id"] for c in data["contacts"]}
+        assert data["radar"][0]["clock"] == "8 o'clock"
+        assert get("/map.img?x") == b"picture" and b"<canvas" in get("/")
+        with pytest.raises(urllib.error.HTTPError):
+            get("/../pyproject.toml")
+        view.publish(to_json(Snapshot(0, None, status="not in a battle"), None))
+        assert json.loads(get("/data")) == {"status": "not in a battle"}
+    finally:
+        view.close()
 
 
 def test_scope_reading():

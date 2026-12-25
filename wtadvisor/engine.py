@@ -51,6 +51,8 @@ class Settings:
 @dataclass
 class Assessment:
     track: Track
+    east: float              # predicted to now, unlike the track's last position
+    north: float
     range_m: float
     bearing_deg: float
     relative_deg: float
@@ -75,6 +77,7 @@ class Advice:
     unknown_emitters: list[Emitter]
     unknown_radar: list[RadarHit]
     warnings: list[str]
+    contacts: list[Assessment]         # everything on the map, friendlies included
     fuel_minutes: float | None = None  # at the recent burn rate
 
 
@@ -157,7 +160,7 @@ class Engine:
 
         posture, action = self._decide(own, risk, threats, targets, unknown_emitters)
         return Advice(posture, risk, action, threats, targets,
-                      unknown_emitters, unknown_radar, warnings, minutes)
+                      unknown_emitters, unknown_radar, warnings, everyone, minutes)
 
     @staticmethod
     def _geometry(own: OwnShip, track: Track, now: float) -> Assessment:
@@ -172,7 +175,7 @@ class Engine:
         if track.heading_deg is not None:
             off = wrap180(track.heading_deg - (bearing + 180))
             nose_on = (1 + math.cos(math.radians(off))) / 2
-        return Assessment(track, distance, bearing, wrap180(bearing - own.heading_deg),
+        return Assessment(track, east, north, distance, bearing, wrap180(bearing - own.heading_deg),
                           closing, nose_on, now - track.seen_s)
 
     def _match_radar(self, everyone: list[Assessment], hits: list[RadarHit]) -> list[RadarHit]:

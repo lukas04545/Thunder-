@@ -20,5 +20,8 @@ wtadvisor = "wtadvisor.__main__:main"
 [tool.setuptools]
 packages = ["flightlab", "wtadvisor"]
 
+[tool.setuptools.package-data]
+wtadvisor = ["page.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

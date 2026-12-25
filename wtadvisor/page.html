@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>wtadvisor</title>
+<style>
+  :root { --bg:#14181b; --panel:#1d2327; --line:#333c42; --text:#e6eaec; --dim:#9ba7ae;
+          --red:#ff6b5e; --blue:#6cb2ff; --green:#5fd38a; --amber:#f2b84b; }
+  * { box-sizing:border-box }
+  [hidden] { display:none !important }
+  body { margin:0; height:100vh; display:grid; grid-template-columns:minmax(0,1fr) 380px;
+         background:var(--bg); color:var(--text); font:15px/1.45 "Segoe UI",system-ui,sans-serif }
+  #stage { position:relative; min-height:0; overflow:hidden }
+  canvas { position:absolute; inset:0; width:100%; height:100% }
+  #tools { position:absolute; left:12px; bottom:12px; display:flex; gap:6px }
+  button { font:inherit; min-width:38px; padding:5px 12px; color:var(--text); background:var(--panel);
+           border:1px solid var(--line); border-radius:5px; cursor:pointer }
+  button:hover { border-color:var(--dim) }
+  button:focus-visible { outline:2px solid var(--blue) }
+  #wait { position:absolute; inset:0; display:grid; place-content:center; text-align:center;
+          padding:24px; background:#14181be0; font-size:18px; overflow-wrap:anywhere }
+  aside { overflow-y:auto; background:var(--panel); border-left:1px solid var(--line); padding:18px }
+  #head { display:flex; justify-content:space-between; align-items:baseline }
+  #posture { font-size:30px; font-weight:700 }
+  .DEFEND { color:var(--red) } .CAUTION { color:var(--amber) } .ENGAGE { color:var(--green) }
+  #action { margin:4px 0 12px; font-size:17px; min-height:3em }
+  #action::first-letter { text-transform:uppercase }
+  #own { color:var(--dim); font-variant-numeric:tabular-nums }
+  .warn { color:var(--amber); margin-top:6px }
+  h2 { font-size:15px; margin:20px 0 4px; padding-bottom:5px; border-bottom:1px solid var(--line) }
+  .row { padding:7px 0; border-bottom:1px solid var(--line) }
+  .row div { display:flex; gap:10px }
+  .row b { width:44px; font-variant-numeric:tabular-nums }
+  .row div span:last-child { margin-left:auto }
+  .row small, .none { color:var(--dim); font-size:13px }
+  #threats b { color:var(--red) } #targets b { color:var(--green) }
+  #key { color:var(--dim); font-size:13px }
+  @media (max-width:800px) { body { grid-template-columns:1fr; grid-template-rows:55vh 1fr }
+                             aside { border-left:0; border-top:1px solid var(--line) } }
+</style>
+<div id="stage">
+  <canvas id="map" aria-label="Tactical map"></canvas>
+  <div id="tools">
+    <button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button>
+    <button id="mode">Show whole map</button>
+  </div>
+  <div id="wait">Connecting…</div>
+</div>
+<aside>
+  <div id="head"><span id="posture">–</span><span id="risk"></span></div>
+  <div id="action"></div>
+  <div id="own"></div>
+  <div id="warnings"></div>
+  <h2>Targets</h2><div id="targets"></div>
+  <h2>Threats</h2><div id="threats"></div>
+  <div id="extra" hidden><h2>Not on the map</h2><div id="unknown"></div></div>
+  <h2>Map key</h2>
+  <div id="key">Red: enemy. Blue: friendly. Grey: unknown.<br>
+    Triangle: aircraft. Diamond: air defence. Square: ground.<br>
+    Green ring: suggested target. Red ring: top threat.<br>
+    Dashed amber line: RWR direction. Rings around you: 5, 10 and 20 km.</div>
+</aside>
+<script>
+const $ = id => document.getElementById(id), canvas = $('map'), ctx = canvas.getContext('2d');
+const css = getComputedStyle(document.documentElement), colour = n => css.getPropertyValue('--' + n).trim();
+const SIDE = { hostile: colour('red'), friendly: colour('blue'), unknown: '#c3cace' };
+let data = null, follow = true, span = 40000;      // span: metres across the shorter side
+let image = null, imageFor = null, retryAt = 0;
+
+function loadMap(id) {
+  if (id === imageFor && (image || Date.now() < retryAt)) return;
+  if (id !== imageFor) image = null;
+  imageFor = id; retryAt = Date.now() + 5000;
+  const next = new Image();
+  next.onload = () => { if (imageFor === id) { image = next; draw(); } };
+  next.src = '/map.img?' + encodeURIComponent(id) + '&' + Date.now();
+}
+
+function draw() {
+  const ratio = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
+    canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+  }
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (!data || !data.own) return;
+  const [mw, mh] = data.mapSize, own = data.own;
+  const scale = follow ? Math.min(w, h) / span : Math.min(w / mw, h / mh) * 0.97;
+  const cx = follow ? own.x : mw / 2, cy = follow ? own.y : mh / 2;
+  const X = x => w / 2 + (x - cx) * scale, Y = y => h / 2 + (y - cy) * scale;
+
+  if (image) {
+    ctx.globalAlpha = 0.6;
+    ctx.drawImage(image, X(0), Y(0), mw * scale, mh * scale);
+    ctx.globalAlpha = 1;
+  } else {
+    ctx.strokeStyle = '#2a3237'; ctx.lineWidth = 1; ctx.beginPath();
+    for (let x = 0; x <= mw; x += 10000) { ctx.moveTo(X(x), Y(0)); ctx.lineTo(X(x), Y(mh)); }
+    for (let y = 0; y <= mh; y += 10000) { ctx.moveTo(X(0), Y(y)); ctx.lineTo(X(mw), Y(y)); }
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#77838a'; ctx.lineWidth = 1.5; ctx.strokeRect(X(0), Y(0), mw * scale, mh * scale);
+
+  const ox = X(own.x), oy = Y(own.y), rad = d => d * Math.PI / 180;
+  ctx.font = '12px "Segoe UI",system-ui,sans-serif';
+  for (const km of [5, 10, 20]) {
+    const r = km * 1000 * scale;
+    ctx.strokeStyle = '#ffffff50'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(ox, oy, r, 0, 7); ctx.stroke();
+    if (r > 40) label(km + ' km', ox, oy + r - 5, '#d5dadd', 'center');
+  }
+  const ray = (bearing, length) => {
+    ctx.strokeStyle = colour('amber'); ctx.lineWidth = 2; ctx.setLineDash([8, 6]); ctx.beginPath();
+    ctx.moveTo(ox, oy);
+    ctx.lineTo(ox + Math.sin(rad(bearing)) * length, oy - Math.cos(rad(bearing)) * length);
+    ctx.stroke(); ctx.setLineDash([]);
+  };
+  for (const e of data.emitters) ray(e.bearing, w + h);
+  for (const c of data.contacts) if (c.emitting) {
+    const dx = c.x - own.x, dy = own.y - c.y;
+    ray(Math.atan2(dx, dy) * 180 / Math.PI, Math.hypot(dx, dy) * scale);
+  }
+  for (const r of data.radar) {
+    const x = ox + Math.sin(rad(r.bearing)) * r.range * scale, y = oy - Math.cos(rad(r.bearing)) * r.range * scale;
+    ctx.strokeStyle = SIDE.unknown; ctx.lineWidth = 2; ctx.strokeRect(x - 6, y - 6, 12, 12);
+    label('radar', x + 11, y + 4, SIDE.unknown);
+  }
+  for (const c of data.contacts) {
+    const x = X(c.x), y = Y(c.y);
+    ctx.globalAlpha = Math.max(0.35, 1 - c.age / 8);
+    shape(c.air ? 'air' : c.kind === 'air defence' ? 'diamond' : 'square', x, y, c.heading, SIDE[c.side], 8);
+    ctx.globalAlpha = 1;
+    const target = c.id === data.targets[0], threat = c.id === data.threats[0] && c.risk >= 0.15;
+    if (target) ring(x, y, 15, colour('green'));
+    if (threat) ring(x, y, target ? 20 : 15, colour('red'));
+    if (target || threat) label(c.kind, x + 24, y + 4, '#fff');
+  }
+  shape('air', ox, oy, own.heading, '#fff', 11);
+}
+function ring(x, y, r, c) { ctx.strokeStyle = c; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.stroke(); }
+function label(text, x, y, c, align = 'left') {
+  ctx.textAlign = align; ctx.lineWidth = 3; ctx.strokeStyle = '#14181b'; ctx.strokeText(text, x, y);
+  ctx.fillStyle = c; ctx.fillText(text, x, y);
+}
+function shape(kind, x, y, heading, fill, r) {
+  ctx.save(); ctx.translate(x, y); ctx.beginPath();
+  if (kind === 'air' && heading == null) ctx.arc(0, 0, r * 0.7, 0, 7);
+  else if (kind === 'air') {
+    ctx.rotate(heading * Math.PI / 180);
+    ctx.moveTo(0, -r * 1.3); ctx.lineTo(r * 0.85, r); ctx.lineTo(0, r * 0.5); ctx.lineTo(-r * 0.85, r);
+  } else {
+    if (kind === 'diamond') ctx.rotate(Math.PI / 4);
+    ctx.rect(-r * 0.65, -r * 0.65, r * 1.3, r * 1.3);
+  }
+  ctx.closePath(); ctx.lineWidth = 3; ctx.strokeStyle = '#14181b'; ctx.stroke();
+  ctx.fillStyle = fill; ctx.fill(); ctx.restore();
+}
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag); e.textContent = text ?? ''; if (cls) e.className = cls; return e;
+}
+const pct = v => Math.round(v * 100) + '%';
+function rows(id, ids, value, reasons, none) {
+  const byId = new Map(data.contacts.map(c => [c.id, c]));
+  const items = ids.slice(0, 5).map(i => byId.get(i)).map(c => {
+    const row = el('div', '', 'row'), top = el('div');
+    top.append(el('b', pct(c[value])), el('span', c.kind), el('span', c.clock));
+    row.append(top, el('small', c[reasons].join(', ')));
+    return row;
+  });
+  $(id).replaceChildren(...(items.length ? items : [el('div', none, 'none')]));
+}
+function wait(text) {
+  data = null; $('wait').hidden = false; $('wait').textContent = text;
+  $('posture').textContent = '–'; $('posture').className = '';
+  for (const id of ['risk', 'action', 'own', 'warnings', 'targets', 'threats']) $(id).replaceChildren();
+  $('extra').hidden = true; draw();
+}
+function show(d) {
+  if (!d.own) return wait('Waiting: ' + d.status);
+  data = d; $('wait').hidden = true; loadMap(d.mapId);
+  $('posture').textContent = d.posture; $('posture').className = d.posture;
+  $('risk').textContent = 'Risk ' + pct(d.risk); $('action').textContent = d.action;
+  $('own').textContent = `${Math.round(d.own.ias)} km/h IAS, ${Math.round(d.own.altitude)} m` +
+    (d.fuelMinutes == null ? '' : `, fuel about ${Math.round(d.fuelMinutes)} min`);
+  $('warnings').replaceChildren(...d.warnings.map(t => el('div', t, 'warn')));
+  rows('targets', d.targets, 'score', 'scoreReasons', 'No good target');
+  rows('threats', d.threats, 'risk', 'riskReasons', 'None on the map');
+  const unknown = [...d.emitters.map(e => `RWR emitter at ${e.clock}`),
+    ...d.radar.map(r => `Radar contact at ${r.clock}, ${(r.range / 1000).toFixed(1)} km: identify before firing`)];
+  $('extra').hidden = !unknown.length;
+  $('unknown').replaceChildren(...unknown.map(t => el('div', t, 'row')));
+  draw();
+}
+async function poll() {
+  let next;
+  try { next = await (await fetch('/data', { signal: AbortSignal.timeout(3000) })).json(); }
+  catch { next = null; }
+  if (next) show(next); else wait('wtadvisor has stopped. Start it again to reconnect.');
+  setTimeout(poll, 250);
+}
+function setFollow(on) { follow = on; $('mode').textContent = on ? 'Show whole map' : 'Follow me'; draw(); }
+function zoom(factor) { if (follow) span = Math.min(200000, Math.max(4000, span * factor)); setFollow(true); }
+$('in').onclick = () => zoom(0.7); $('out').onclick = () => zoom(1.4);
+$('mode').onclick = () => setFollow(!follow);
+canvas.addEventListener('wheel', e => { e.preventDefault(); zoom(e.deltaY > 0 ? 1.15 : 0.87); }, { passive: false });
+new ResizeObserver(draw).observe(canvas);
+poll();
+</script>
+</html>

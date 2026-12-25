@@ -23,6 +23,10 @@ class Client:
         # A system proxy must never be used for localhost.
         self._open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
+    def map_image(self) -> bytes:
+        with self._open(f"{self.url}/map.img", timeout=5) as response:
+            return response.read()
+
     def fetch(self) -> dict:
         """Raw JSON from every endpoint, keyed as in ENDPOINTS."""
         frame = {}
@@ -116,4 +120,4 @@ def parse_frame(frame: dict, time_s: float) -> Snapshot:
                   altitude_m=state.get("H, m", 0.0),
                   fuel_kg=fuel,
                   fuel_fraction=fuel / full if fuel is not None and full else None)
-    return Snapshot(time_s, own, contacts, map_id=map_id)
+    return Snapshot(time_s, own, contacts, map_id=map_id, map_size=(width, height))
