@@ -43,3 +43,51 @@ for _ in range(60 * 60):
   values for `_g_per_stick` and `FULL_ROLL_RATE`.
 - Terrain is JSBSim's default smooth Earth at sea level. The recovery logic uses
   only the height directly below, so it does not look ahead for rising ground.
+
+# wtadvisor
+
+A read-only advisor for War Thunder air battles. It rates each hostile on the map as a
+threat and as a target, gives its reasons, and recommends defend, caution or engage. It
+never sends input to the game.
+
+    python -m wtadvisor demo                         # simulated battle, no game needed
+    python -m wtadvisor live                         # while in a battle; --role air|ground
+    python -m wtadvisor live --record logs/a.jsonl   # then: python -m wtadvisor replay logs/a.jsonl
+
+Run it on the PC that runs the game. `live` without `--scopes` needs only Python.
+
+## Where the data comes from
+
+| Source | Gives | Does not give |
+|---|---|---|
+| Local API, port 8111 | Your flight data; map markers with type, side and heading | Radar, RWR, enemy altitude or identity |
+| `--scopes` (reads your screen) | RWR directions; radar azimuth and range | Lock or launch warnings, emitter type |
+
+Only markers the game shows you exist here. Modes that hide enemies on the map leave
+little to work with. **CLEAR does not mean safe**, and a launch warning always overrides
+this tool.
+
+## Reading radar and RWR
+
+1. `pip install numpy mss`, and run the game in a borderless window.
+2. Copy `scopes.example.json` to `scopes.json`. Set each `region` to
+   `[left, top, width, height]` in screen pixels and `colour` to the symbol colour. The RWR
+   region must be a square centred on the scope. Delete a section you don't use.
+3. With both scopes empty, run `python -m wtadvisor calibrate scopes.json`, then check the
+   PNGs it writes.
+4. `python -m wtadvisor live --scopes scopes.json`
+
+This needs third-person view and a rectangular B-scope radar display. `half_angle_deg` and
+`range_km` must match the radar's current scan and range settings.
+
+## Fair play
+
+Gaijin staff have described tools using port 8111 data as acceptable on the forum, but have
+called displaying enemy markers a fine line. Reading the screen goes beyond the API. Check the
+current rules or ask support first, especially about `--scopes`. Keep the output in its
+own window, not over the game.
+
+## Tuning
+
+Weights and ranges are in `Settings` in `wtadvisor/engine.py`. They are hand-picked
+starting points, not measured from battles; scores are for ranking, not probabilities.

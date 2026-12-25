@@ -1,0 +1,262 @@
+"""Scores each hostile as a threat and as a target, then picks a posture.
+
+Every score is 0-1 and carries the reasons behind it. Nothing here touches the game.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from .model import Emitter, Kind, OwnShip, RadarHit, Side, Snapshot, range_bearing, wrap180
+from .tracker import Track, Tracker
+
+
+@dataclass(frozen=True)
+class Settings:
+    """The tuning knobs. Distances are metres."""
+    defend_risk: float = 0.65
+    caution_risk: float = 0.35
+    # Range at which a threat of this kind has lost half its weight.
+    threat_range: dict = field(default_factory=lambda: {
+        Kind.FIGHTER: 8000, Kind.ATTACKER: 4000, Kind.HELICOPTER: 3000,
+        Kind.BOMBER: 1500, Kind.AIR_DEFENCE: 6000, Kind.GROUND: 800})
+    target_value: dict = field(default_factory=lambda: {
+        Kind.FIGHTER: 0.9, Kind.ATTACKER: 1.0, Kind.BOMBER: 1.0, Kind.HELICOPTER: 0.7,
+        Kind.AIR_DEFENCE: 0.45, Kind.GROUND: 0.45})
+    engage_range: float = 12000
+    support_radius: float = 5000   # hostiles this close to a target defend it
+    risk_aversion: float = 0.6     # how much danger around a target lowers its score
+    min_target_score: float = 0.15
+    switch_margin: float = 1.2     # a new target must beat the current one by this ratio
+    rwr_tolerance_deg: float = 12
+    radar_tolerance_deg: float = 6
+    radar_tolerance_range: float = 0.15
+    low_speed_kmh: float = 350
+    low_fuel: float = 0.15
+
+    @classmethod
+    def for_role(cls, role: str) -> Settings:
+        settings = cls()
+        for kind in Kind:
+            if role == "air" and not kind.airborne or role == "ground" and kind.airborne:
+                settings.target_value[kind] = 0.0
+            elif role == "ground":
+                settings.target_value[kind] = 1.0
+        return settings
+
+
+@dataclass
+class Assessment:
+    track: Track
+    range_m: float
+    bearing_deg: float
+    relative_deg: float
+    closing_ms: float | None
+    nose_on: float           # 1 = pointing at us, 0 = pointing away
+    age_s: float
+    emitting: bool = False
+    on_radar: bool = False
+    risk: float = 0.0
+    risk_reasons: list[str] = field(default_factory=list)
+    score: float = 0.0
+    score_reasons: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Advice:
+    posture: str             # DEFEND, CAUTION, ENGAGE or CLEAR
+    risk: float
+    action: str
+    threats: list[Assessment]
+    targets: list[Assessment]
+    unknown_emitters: list[Emitter]
+    unknown_radar: list[RadarHit]
+    warnings: list[str]
+
+
+def clock(relative_deg: float) -> str:
+    return f"{round(relative_deg % 360 / 30) % 12 or 12} o'clock"
+
+
+def _combine(risks) -> float:
+    """Chance that at least one of several independent risks applies."""
+    safe = 1.0
+    for risk in risks:
+        safe *= 1.0 - risk
+    return 1.0 - safe
+
+
+class Engine:
+    def __init__(self, settings: Settings | None = None):
+        self.settings = settings or Settings()
+        self.tracker = Tracker()
+        self._target_id: int | None = None
+
+    def update(self, snapshot: Snapshot) -> Advice | None:
+        """Advice for this moment, or None when there is no player aircraft."""
+        tracks = self.tracker.update(snapshot)
+        own = snapshot.own
+        if own is None:
+            self._target_id = None
+            return None
+        everyone = [self._geometry(own, t, snapshot.time_s) for t in tracks]
+        unknown_radar = self._match_radar(everyone, snapshot.radar)
+        unknown_emitters = self._match_rwr(everyone, snapshot.emitters)
+
+        hostiles = [a for a in everyone if a.track.side is Side.HOSTILE]
+        for a in hostiles:
+            self._score_risk(a)
+        for a in hostiles:
+            self._score_target(a, hostiles)
+        threats = sorted((a for a in hostiles if a.risk >= 0.05), key=lambda a: -a.risk)
+        targets = self._rank_targets(hostiles)
+
+        # An unmatched emitter may be friendly or far away, so it adds only a little.
+        risk = _combine([a.risk for a in threats] + [0.15] * min(len(unknown_emitters), 3))
+        warnings = []
+        if own.ias_kmh < self.settings.low_speed_kmh:
+            warnings.append(f"slow ({own.ias_kmh:.0f} km/h IAS): little energy to defend with")
+            risk = min(1.0, risk * 1.2)
+        if own.fuel_fraction is not None and own.fuel_fraction < self.settings.low_fuel:
+            warnings.append(f"fuel at {own.fuel_fraction:.0%}: plan the trip home")
+
+        posture, action = self._decide(own, risk, threats, targets, unknown_emitters)
+        return Advice(posture, risk, action, threats, targets,
+                      unknown_emitters, unknown_radar, warnings)
+
+    @staticmethod
+    def _geometry(own: OwnShip, track: Track, now: float) -> Assessment:
+        east, north = track.predicted(now)
+        de, dn = east - own.east, north - own.north
+        distance, bearing = range_bearing(de, dn)
+        closing = None
+        if track.velocity and distance > 1:
+            ve, vn = own.velocity
+            closing = -((track.velocity[0] - ve) * de + (track.velocity[1] - vn) * dn) / distance
+        nose_on = 0.5
+        if track.heading_deg is not None:
+            off = wrap180(track.heading_deg - (bearing + 180))
+            nose_on = (1 + math.cos(math.radians(off))) / 2
+        return Assessment(track, distance, bearing, wrap180(bearing - own.heading_deg),
+                          closing, nose_on, now - track.seen_s)
+
+    def _match_radar(self, everyone: list[Assessment], hits: list[RadarHit]) -> list[RadarHit]:
+        """Mark tracks the radar also sees; return hits that match nothing on the map."""
+        s, unknown = self.settings, []
+        for hit in hits:
+            candidates = []
+            for a in everyone:
+                angle = abs(wrap180(a.relative_deg - hit.relative_deg)) / s.radar_tolerance_deg
+                gate = max(500.0, s.radar_tolerance_range * a.range_m)
+                distance = abs(a.range_m - hit.range_m) / gate
+                if a.track.kind.airborne and angle <= 1 and distance <= 1:
+                    candidates.append((angle + distance, a.track.id, a))
+            if candidates:
+                min(candidates)[2].on_radar = True
+            else:
+                unknown.append(hit)
+        return unknown
+
+    def _match_rwr(self, everyone: list[Assessment], emitters: list[Emitter]) -> list[Emitter]:
+        """Attribute each emitter to the nearest plausible track along its bearing."""
+        unknown = []
+        for emitter in emitters:
+            candidates = [
+                (a.track.side is not Side.HOSTILE, a.range_m, a.track.id, a) for a in everyone
+                if a.track.kind is not Kind.GROUND
+                and abs(wrap180(a.relative_deg - emitter.relative_deg))
+                <= self.settings.rwr_tolerance_deg]
+            if candidates:
+                min(candidates)[3].emitting = True
+            else:
+                unknown.append(emitter)
+        return unknown
+
+    def _score_risk(self, a: Assessment) -> None:
+        kind = a.track.kind
+        reach = self.settings.threat_range[kind]
+        proximity = 1 / (1 + (a.range_m / reach) ** 2)
+        a.risk_reasons.append(f"{a.range_m / 1000:.1f} km")
+        if kind.airborne:
+            closing = min(max((a.closing_ms or 0.0) / 500, 0.0), 1.0)
+            intent = 0.25 + 0.45 * a.nose_on + 0.2 * closing
+            if a.nose_on > 0.85:
+                a.risk_reasons.append("nose on you")
+            if closing > 0.3:
+                a.risk_reasons.append(f"closing {a.closing_ms:.0f} m/s")
+            if abs(a.relative_deg) > 120:
+                intent += 0.1
+                a.risk_reasons.append("behind you")
+        else:
+            intent = 0.7
+        risk = proximity * intent
+        if a.emitting:
+            # Radar reaches further than the proximity curve assumes.
+            risk = _combine([risk, 0.35 / (1 + (a.range_m / (3 * reach)) ** 2)])
+            a.risk_reasons.append("matches an RWR emitter")
+        if a.age_s > 1:
+            risk *= max(0.3, 1 - a.age_s / 10)
+            a.risk_reasons.append(f"last seen {a.age_s:.0f} s ago")
+        a.risk = risk
+
+    def _score_target(self, a: Assessment, hostiles: list[Assessment]) -> None:
+        s, kind = self.settings, a.track.kind
+        if a.age_s > 2 or s.target_value[kind] == 0:
+            return
+        reach = 1 / (1 + (a.range_m / s.engage_range) ** 2)
+        ahead = (1 + math.cos(math.radians(a.relative_deg))) / 2
+        a.score_reasons.append(f"{a.range_m / 1000:.1f} km")
+        if ahead > 0.9:
+            a.score_reasons.append("in front of you")
+        aspect = 1.0
+        if kind.airborne:
+            aspect = 1 - 0.6 * a.nose_on
+            if a.nose_on < 0.2:
+                a.score_reasons.append("flying away from you")
+        score = s.target_value[kind] * reach * (0.2 + 0.8 * ahead) * aspect
+        if a.on_radar:
+            score = _combine([score, 0.2])
+            a.score_reasons.append("on your radar")
+
+        guards = [b for b in hostiles if b is not a and b.track.kind is not Kind.GROUND
+                  and math.hypot(b.track.east - a.track.east,
+                                 b.track.north - a.track.north) < s.support_radius]
+        danger = _combine([a.risk] + [0.2] * len(guards))
+        if guards:
+            a.score_reasons.append(f"{len(guards)} defender(s) nearby")
+        elif kind.airborne:
+            a.score_reasons.append("isolated")
+        a.score = score * (1 - s.risk_aversion * danger)
+
+    def _rank_targets(self, hostiles: list[Assessment]) -> list[Assessment]:
+        targets = sorted((a for a in hostiles if a.score >= self.settings.min_target_score),
+                         key=lambda a: -a.score)
+        current = next((a for a in targets if a.track.id == self._target_id), None)
+        if current and targets[0].score < current.score * self.settings.switch_margin:
+            targets.remove(current)
+            targets.insert(0, current)
+        self._target_id = targets[0].track.id if targets else None
+        return targets
+
+    def _decide(self, own, risk, threats, targets, unknown_emitters) -> tuple[str, str]:
+        s = self.settings
+        if risk >= s.defend_risk and threats:
+            top = threats[0]
+            beam = min((top.bearing_deg + 90, top.bearing_deg - 90),
+                       key=lambda h: abs(wrap180(h - own.heading_deg)))
+            return "DEFEND", (f"turn to {round(beam) % 360:03d} to put the {top.track.kind.value} at "
+                              f"{clock(top.relative_deg)} on your beam")
+        if targets:
+            best = targets[0]
+            what = (f"{best.track.kind.value} at {clock(best.relative_deg)}, "
+                    f"heading {round(best.bearing_deg) % 360:03d}")
+            if risk >= s.caution_risk:
+                return "CAUTION", f"possible target: {what}; watch the threats below first"
+            return "ENGAGE", f"suggested target: {what}"
+        if threats and risk >= s.caution_risk:
+            return "CAUTION", f"no good target; keep clear of {clock(threats[0].relative_deg)}"
+        if unknown_emitters:
+            return "CAUTION", (f"radar emitter at {clock(unknown_emitters[0].relative_deg)} "
+                               "with nothing on the map there")
+        return "CLEAR", "no good target or serious threat on the map"
