@@ -23,6 +23,9 @@ SPEC = [
      "help": "Not covered by what Gaijin has said about the API. Ask support before online use."},
     {"key": "rwr_hold_s", "group": "RWR and radar", "label": "Keep a signal after its last ping",
      "unit": "s", "min": 0.2, "max": 5, "step": 0.1, "default": 1},
+    {"key": "match_map", "group": "Map", "label": "Match the in-game map", "default": False,
+     "live": True, "help": "When you open the map in game, this map shows the same area. "
+     "Reads your screen, so ask support before online use."},
     {"key": "nuclear", "group": "Nuclear Escalation", "label": "Show known enemy sites",
      "default": False,
      "help": "Shows targets nobody has spotted. Ask Gaijin support before online use."},

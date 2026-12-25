@@ -139,7 +139,7 @@ def show_in_browser(frames, session: Session, view, record=None) -> None:
         if record:
             record.write(json.dumps(frame) + "\n")
             record.flush()
-        view.publish(to_json(*session.advise(frame)))
+        view.publish(to_json(*session.advise(frame)) | {"gameMap": session.game_map})
 
 
 def open_view(args, client: Client | None, session: Session):

@@ -66,7 +66,18 @@ It asks the game for data 10 times a second and reads the scopes 5 times a secon
 `python -m wtadvisor rate` measures how often the game's data really changes; adjust with
 `live --polls 20`.
 
-Run it on the PC that runs the game. `live` without `--scopes` needs only Python.
+Run it on the PC that runs the game. `live` needs only Python unless it reads the screen.
+
+### Matching the in-game map
+
+Turn on **Match the in-game map** in Settings (needs `pip install numpy mss opencv-python`).
+While the game's full-screen map is open, the page shows the same area and follows its zoom
+and panning; when it closes, the page returns to its own view. Zooming the page yourself takes
+over until the map is next opened.
+
+The game does not report this, so the screen is compared with the map picture from the local
+API. It only looks while War Thunder is the window in front, needs a borderless window, and
+ignores the minimap. Very high zoom on a small map window may not be recognised.
 
 ## Where the data comes from
 
@@ -129,7 +140,7 @@ check those first. For other displays, set the areas by hand: copy `scopes.examp
 
 Gaijin staff have described tools using port 8111 data as acceptable on the forum, but have
 called displaying enemy markers a fine line. Reading the screen goes beyond the API. Check the
-current rules or ask support first, especially about `--scopes`. Keep the output in its
+current rules or ask support first, especially about `--scopes` and map matching. Keep the output in its
 own window, not over the game.
 
 ## Fuel

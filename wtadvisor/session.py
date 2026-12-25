@@ -43,6 +43,7 @@ class Session:
         self._intel = None
         self._applied: dict = {}
         self._reader, self._scopes_on = None, False
+        self._watcher, self._watching = None, False
         self._map_changes: deque = deque()
 
     def _failed(self, key: str, reason: str) -> None:
@@ -94,6 +95,27 @@ class Session:
             except (SystemExit, OSError, ValueError, KeyError) as error:
                 self._failed("scopes", str(error))
 
+    def _switch_watcher(self, client: Client) -> None:
+        if self.options["match_map"] != self._watching:
+            self._watching = self.options["match_map"]
+            self.options.notes.pop("match_map", None)
+            if self._watcher:
+                self._watcher.close()
+            self._watcher = None
+            if self._watching:
+                try:
+                    from .gamemap import MapWatcher
+                    self._watcher = MapWatcher(client.map_image)
+                except ImportError:
+                    self._failed("match_map", NEEDS)
+        if self._watcher:
+            self.options.notes["match_map"] = self._watcher.problem
+
+    @property
+    def game_map(self) -> tuple | None:
+        """The part of the map open in game, as fractions: left, top, right, bottom."""
+        return self._watcher.view if self._watcher else None
+
     def scope_image(self) -> bytes | None:
         """A picture of what the automatic reader last saw and found."""
         last = getattr(self._reader, "last", None)
@@ -128,6 +150,7 @@ class Session:
         while True:
             started = time.monotonic()
             self._switch_scopes()
+            self._switch_watcher(client)
             if not self._reader:
                 scope_data = {}
             try:
@@ -138,6 +161,8 @@ class Session:
                 frame["t"] = started
                 self._note_rate(started, objects is not None and frame["objects"] != objects)
                 objects = frame["objects"]
+                if self._watcher and frame["map"].get("valid"):
+                    self._watcher.playing(str([frame["map"].get(k) for k in ("map_generation", "map_min", "map_max")]))
                 # Allow for the loop's own jitter, or a reading would slip to the next poll.
                 if self._reader and started - scopes_at >= 1 / self.options["scopes_per_s"] - 0.01:
                     scopes_at, scope_data = started, self._read_scopes()

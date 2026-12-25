@@ -17,6 +17,8 @@
            border:1px solid var(--line); border-radius:5px; cursor:pointer }
   button:hover { border-color:var(--dim) }
   button:focus-visible { outline:2px solid var(--blue) }
+  #matching { position:absolute; top:12px; right:12px; padding:4px 10px; font-size:13px; color:var(--dim);
+              background:var(--panel); border:1px solid var(--line); border-radius:5px }
   #wait { position:absolute; inset:0; display:grid; place-content:center; text-align:center;
           padding:24px; background:#14181be0; font-size:18px; overflow-wrap:anywhere }
   aside { overflow-y:auto; background:var(--panel); border-left:1px solid var(--line); padding:18px }
@@ -60,6 +62,7 @@
     <button id="mode">Show whole map</button>
     <button id="known" hidden aria-pressed="true">Hide known sites</button>
   </div>
+  <div id="matching" hidden>Matching the in-game map</div>
   <div id="wait">Connecting…</div>
   <section id="settings" aria-label="Settings" hidden><div id="form"></div>
     <div id="seen" hidden><h2>What it sees</h2><a id="seenLink" href="/scopes.png" target="_blank"><img id="seenImage" alt="The screen area it reads, with everything it found marked"></a>
@@ -91,6 +94,7 @@ const css = getComputedStyle(document.documentElement), colour = n => css.getPro
 const SIDE = { hostile: colour('red'), friendly: colour('blue'), unknown: '#c3cace' };
 let data = null, follow = true, span = 40000;      // span: metres across the shorter side
 let showKnown = true;
+let matched = null, override = false;              // the area open in game; the user moved away from it
 let image = null, imageFor = null, retryAt = 0;
 
 function loadMap(id) {
@@ -111,8 +115,12 @@ function draw() {
   ctx.clearRect(0, 0, w, h);
   if (!data || !data.own) return;
   const [mw, mh] = data.mapSize, own = data.own;
-  const scale = follow ? Math.min(w, h) / span : Math.min(w / mw, h / mh) * 0.97;
-  const cx = follow ? own.x : mw / 2, cy = follow ? own.y : mh / 2;
+  const same = matched && !override;
+  const scale = same ? Math.min(w / (matched[2] - matched[0]) / mw, h / (matched[3] - matched[1]) / mh)
+    : follow ? Math.min(w, h) / span : Math.min(w / mw, h / mh) * 0.97;
+  const cx = same ? (matched[0] + matched[2]) / 2 * mw : follow ? own.x : mw / 2;
+  const cy = same ? (matched[1] + matched[3]) / 2 * mh : follow ? own.y : mh / 2;
+  $('matching').hidden = !same;
   const X = x => w / 2 + (x - cx) * scale, Y = y => h / 2 + (y - cy) * scale;
 
   if (image) {
@@ -223,13 +231,15 @@ function rows(id, ids, value, reasons, none) {
   $(id).replaceChildren(...(items.length ? items : [el('div', none, 'none')]));
 }
 function wait(text) {
-  data = null; $('wait').hidden = false; $('wait').textContent = text;
+  data = null; matched = null; $('matching').hidden = true; $('wait').hidden = false; $('wait').textContent = text;
   $('posture').textContent = '–'; $('posture').className = '';
   for (const id of ['risk', 'action', 'own', 'scopes', 'warnings', 'targets', 'threats']) $(id).replaceChildren();
   $('extra').hidden = $('intel').hidden = $('known').hidden = true; draw();
 }
 function show(d) {
   if (!d.own) return wait('Waiting: ' + d.status);
+  if (!d.gameMap) { matched = null; override = false; }
+  else matched = matched ? matched.map((v, i) => v + (d.gameMap[i] - v) * 0.5) : d.gameMap;
   data = d; $('wait').hidden = true; loadMap(d.mapId);
   $('posture').textContent = d.posture; $('posture').className = d.posture;
   $('risk').textContent = 'Risk ' + pct(d.risk); $('action').textContent = d.action;
@@ -317,7 +327,7 @@ async function poll() {
   if (next) show(next); else wait('wtadvisor has stopped. Start it again to reconnect.');
   setTimeout(poll, 100);
 }
-function setFollow(on) { follow = on; $('mode').textContent = on ? 'Show whole map' : 'Follow me'; draw(); }
+function setFollow(on) { follow = on; override = !!matched; $('mode').textContent = on ? 'Show whole map' : 'Follow me'; draw(); }
 function zoom(factor) { if (follow) span = Math.min(200000, Math.max(4000, span * factor)); setFollow(true); }
 $('in').onclick = () => zoom(0.7); $('out').onclick = () => zoom(1.4);
 $('mode').onclick = () => setFollow(!follow);
