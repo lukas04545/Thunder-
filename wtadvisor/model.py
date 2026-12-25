@@ -65,6 +65,16 @@ class RadarHit:
     range_m: float
 
 
+@dataclass(frozen=True)
+class Site:
+    """An enemy site known from the mission layout, not from being seen."""
+    kind: str
+    east: float
+    north: float
+    threat_range_m: float  # anti-aircraft reach, 0 for none
+    exact: bool            # False: it moves, or spawns at random around this point
+
+
 @dataclass
 class Snapshot:
     time_s: float
@@ -74,6 +84,10 @@ class Snapshot:
     radar: list[RadarHit] = field(default_factory=list)
     map_id: object = None
     map_size: tuple[float, float] | None = None
+    map_origin: tuple[float, float] = (0.0, 0.0)  # world coordinates of the top left corner
+    airfields: list[tuple[Side, float, float]] = field(default_factory=list)
+    sites: list[Site] = field(default_factory=list)
+    intel_status: str = ""
     status: str = ""  # why `own` is missing
 
 

@@ -34,6 +34,7 @@
   .row div span:last-child { margin-left:auto }
   .row small, .none { color:var(--dim); font-size:13px }
   #threats b { color:var(--red) } #targets b { color:var(--green) }
+  #siteNote { color:var(--dim); font-size:13px; margin-bottom:4px } #sites b { color:var(--green) }
   #key { color:var(--dim); font-size:13px }
   @media (max-width:800px) { body { grid-template-columns:1fr; grid-template-rows:55vh 1fr }
                              aside { border-left:0; border-top:1px solid var(--line) } }
@@ -43,6 +44,7 @@
   <div id="tools">
     <button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button>
     <button id="mode">Show whole map</button>
+    <button id="known" hidden aria-pressed="true">Hide known sites</button>
   </div>
   <div id="wait">Connecting…</div>
 </div>
@@ -53,11 +55,14 @@
   <div id="warnings"></div>
   <h2>Targets</h2><div id="targets"></div>
   <h2>Threats</h2><div id="threats"></div>
+  <div id="intel" hidden><h2>Known enemy sites</h2><div id="siteNote"></div><div id="sites"></div></div>
   <div id="extra" hidden><h2>Not on the map</h2><div id="unknown"></div></div>
   <h2>Map key</h2>
   <div id="key">Red: enemy. Blue: friendly. Grey: unknown.<br>
     Triangle: aircraft. Diamond: air defence. Square: ground.<br>
     Green ring: suggested target. Red ring: top threat.<br>
+    Hollow red: known site, not seen; dashed if its position is approximate.<br>
+    Thin red circle: known SAM reach.<br>
     Dashed amber line: RWR direction. Rings around you: 5, 10 and 20 km.</div>
 </aside>
 <script>
@@ -65,6 +70,7 @@ const $ = id => document.getElementById(id), canvas = $('map'), ctx = canvas.get
 const css = getComputedStyle(document.documentElement), colour = n => css.getPropertyValue('--' + n).trim();
 const SIDE = { hostile: colour('red'), friendly: colour('blue'), unknown: '#c3cace' };
 let data = null, follow = true, span = 40000;      // span: metres across the shorter side
+let showKnown = true;
 let image = null, imageFor = null, retryAt = 0;
 
 function loadMap(id) {
@@ -101,6 +107,7 @@ function draw() {
   }
   ctx.strokeStyle = '#77838a'; ctx.lineWidth = 1.5; ctx.strokeRect(X(0), Y(0), mw * scale, mh * scale);
 
+  if (showKnown) drawSites(X, Y, scale);
   const ox = X(own.x), oy = Y(own.y), rad = d => d * Math.PI / 180;
   ctx.font = '12px "Segoe UI",system-ui,sans-serif';
   for (const km of [5, 10, 20]) {
@@ -137,6 +144,24 @@ function draw() {
   }
   shape('air', ox, oy, own.heading, '#fff', 11);
 }
+function drawSites(X, Y, scale) {
+  const red = SIDE.hostile;
+  ctx.font = '12px "Segoe UI",system-ui,sans-serif'; ctx.strokeStyle = red;
+  for (const s of data.sites) if (s.kind.endsWith('SAM')) {
+    ctx.globalAlpha = s.inReach ? 0.6 : 0.3; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(X(s.x), Y(s.y), s.reach * scale, 0, 7); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  data.sites.forEach((s, i) => {
+    const x = X(s.x), y = Y(s.y), sam = s.kind.endsWith('SAM');
+    ctx.save(); ctx.translate(x, y); if (sam) ctx.rotate(Math.PI / 4);
+    ctx.setLineDash(s.exact ? [] : [3, 2]);
+    ctx.fillStyle = '#14181bb0'; ctx.fillRect(-5, -5, 10, 10);
+    ctx.strokeStyle = s.emitting ? colour('amber') : red; ctx.lineWidth = 2; ctx.strokeRect(-5, -5, 10, 10);
+    ctx.restore();
+    if (scale > 0.02 || (i === 0 && s.score > 0)) label(s.kind, x + 11, y + 4, '#ffc9c4');
+  });
+}
 function ring(x, y, r, c) { ctx.strokeStyle = c; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.stroke(); }
 function label(text, x, y, c, align = 'left') {
   ctx.textAlign = align; ctx.lineWidth = 3; ctx.strokeStyle = '#14181b'; ctx.strokeText(text, x, y);
@@ -160,6 +185,12 @@ function el(tag, text, cls) {
   const e = document.createElement(tag); e.textContent = text ?? ''; if (cls) e.className = cls; return e;
 }
 const pct = v => Math.round(v * 100) + '%';
+function siteRow(s) {
+  const row = el('div', '', 'row'), top = el('div');
+  top.append(el('b', pct(s.score)), el('span', s.kind), el('span', s.clock));
+  row.append(top, el('small', s.reasons.join(', ')));
+  return row;
+}
 function rows(id, ids, value, reasons, none) {
   const byId = new Map(data.contacts.map(c => [c.id, c]));
   const items = ids.slice(0, 5).map(i => byId.get(i)).map(c => {
@@ -174,7 +205,7 @@ function wait(text) {
   data = null; $('wait').hidden = false; $('wait').textContent = text;
   $('posture').textContent = '–'; $('posture').className = '';
   for (const id of ['risk', 'action', 'own', 'warnings', 'targets', 'threats']) $(id).replaceChildren();
-  $('extra').hidden = true; draw();
+  $('extra').hidden = $('intel').hidden = $('known').hidden = true; draw();
 }
 function show(d) {
   if (!d.own) return wait('Waiting: ' + d.status);
@@ -186,6 +217,10 @@ function show(d) {
   $('warnings').replaceChildren(...d.warnings.map(t => el('div', t, 'warn')));
   rows('targets', d.targets, 'score', 'scoreReasons', 'No good target');
   rows('threats', d.threats, 'risk', 'riskReasons', 'None on the map');
+  $('intel').hidden = !d.intel; $('known').hidden = !d.sites.length;
+  $('siteNote').textContent = d.intel.replace('Known sites: ', '') +
+    (d.sites.length ? '. Not seen; may already be destroyed.' : '');
+  $('sites').replaceChildren(...d.sites.filter(s => s.score > 0).slice(0, 5).map(s => siteRow(s)));
   const unknown = [...d.emitters.map(e => `RWR emitter at ${e.clock}`),
     ...d.radar.map(r => `Radar contact at ${r.clock}, ${(r.range / 1000).toFixed(1)} km: identify before firing`)];
   $('extra').hidden = !unknown.length;
@@ -203,6 +238,10 @@ function setFollow(on) { follow = on; $('mode').textContent = on ? 'Show whole m
 function zoom(factor) { if (follow) span = Math.min(200000, Math.max(4000, span * factor)); setFollow(true); }
 $('in').onclick = () => zoom(0.7); $('out').onclick = () => zoom(1.4);
 $('mode').onclick = () => setFollow(!follow);
+$('known').onclick = () => {
+  showKnown = !showKnown; $('known').textContent = showKnown ? 'Hide known sites' : 'Show known sites';
+  $('known').setAttribute('aria-pressed', showKnown); draw();
+};
 canvas.addEventListener('wheel', e => { e.preventDefault(); zoom(e.deltaY > 0 ? 1.15 : 0.87); }, { passive: false });
 new ResizeObserver(draw).observe(canvas);
 poll();

@@ -212,6 +212,98 @@ def test_web_view():
         view.close()
 
 
+def nuclear_source():
+    """A tiny stand-in for the site's files. Team 2's fields lie north, team 1's south."""
+    def record(name, team, x, z, unit=None, fixed="fixed", runway=False):
+        return {"name": f"t{team}_{name}", "team": team, "world_pos": [x, 0, z],
+                "runtime_position_kind": fixed,
+                "runways": [{"start": [x - 500, 0, z], "end": [x + 500, 0, z]}] if runway else [],
+                "units_by_era": {era: [{"name": unit}] if unit else [] for era in ("old", "new")}}
+    records = [
+        record("airfield_01", 1, 0, -20000, runway=True),
+        record("airfield_main", 1, 9000, -25000, runway=True),
+        record("airfield_01", 2, 0, 20000, runway=True),
+        record("airfield_main", 2, 9000, 25000, runway=True),
+        record("fuel_storage_large_01", 2, 0, 10000),
+        record("fuel_storage_large_01", 1, 0, -10000),
+        record("long_sam_site_01", 2, 5000, 15000, "sam"),
+        record("sam_cover_foundation_01", 2, 5100, 15000, "sam"),
+        record("mlrs_01", 2, -9000, 9000, "x_mlrs", fixed="random_spawn_area_center"),
+        record("mlrs_02", 2, -9000, 9000, "x_mlrs", fixed="random_spawn_area_center")]
+    gun = {"weapons": [{"ai_maximum": 70000, "effective_maximum": 60000}]}
+    files = {"version.json": {"version": "1"}, "map_data.json": records,
+             "unit_specs.json": {"sam": gun, "x_mlrs": gun},
+             "presets.json": {"presets": [
+                 {"id": "old", "label": "Old", "rank_range": [0, 30]},
+                 {"id": "new", "label": "New", "rank_range": [31, 50]}]}}
+    return lambda path: files.get(path, [])
+
+
+def nuclear_snapshot(friendly_z):
+    """We sit at world (0, 0) heading north, seeing both sides' airfields."""
+    frame = next(frames())
+    x = lambda e: 0.5 + e / 65536
+    y = lambda n: 0.5 - n / 65536
+    for sign, colour in ((1, "#174DFF"), (-1, "#fa0C00")):
+        for e, n in ((0, 20000), (9000, 25000)):
+            z = n * sign * friendly_z
+            frame["objects"].append({"type": "airfield", "color": colour, "sx": x(e - 500),
+                                     "ex": x(e + 500), "sy": y(z), "ey": y(z)})
+    return parse_frame(frame, 0)
+
+
+def test_nuclear_sites(tmp_path):
+    from wtadvisor.intel import Intel, IntelError, load
+    source, cache = nuclear_source(), tmp_path / "c" / "nuclear.json"
+    data = load(cache, source)
+    snapshot = nuclear_snapshot(friendly_z=-1)
+    intel = Intel(data, 13.0)
+    intel.update(snapshot)
+    assert snapshot.intel_status == "Known sites: Archipelago, New scenario"
+    found = {s.kind: s for s in snapshot.sites}
+    assert len(snapshot.sites) == 5  # escorts dropped, one battery merged, no friendly sites
+    fuel = found["fuel depot"]
+    assert (fuel.east - snapshot.own.east, fuel.north - snapshot.own.north) == pytest.approx(
+        (0, 10000), abs=1)
+    assert found["long-range SAM"].threat_range_m == 60000
+    assert found["rocket artillery"].threat_range_m == 0 and not found["rocket artillery"].exact
+
+    swapped = nuclear_snapshot(friendly_z=1)
+    Intel(data, 9.0).update(swapped)
+    assert [s.kind for s in swapped.sites] == ["airfield", "main airfield", "fuel depot"]
+    assert "Old" in swapped.intel_status
+
+    other = parse_frame(next(frames()), 0)
+    intel.update(other)
+    Intel(data, 13.0).update(other := parse_frame(next(frames()), 0))
+    assert not other.sites and "not recognised" in other.intel_status
+
+    def offline(path):
+        raise OSError("offline")
+    assert load(cache, offline) == data
+    with pytest.raises(IntelError):
+        load(tmp_path / "missing.json", offline)
+
+
+def test_known_sites_in_advice():
+    from wtadvisor import Site
+    sites = [Site("fuel depot", 0, 20000, 0, True), Site("long-range SAM", 20000, 0, 60000, True)]
+    quiet = advise()
+    advice = advise(sites=sites, emitters=[Emitter(88)])
+    assert "Known target, not seen: fuel depot at 12 o'clock, 20 km" in advice.action
+    assert "long-range SAM at 3 o'clock" in advice.warnings[0]
+    assert not advice.unknown_emitters and advice.sites[1].emitting
+    assert quiet.risk < advice.risk < 0.5
+    assert (quiet.posture, advice.posture) == ("CLEAR", "CAUTION")
+    assert "may be destroyed" in render(advice)
+    # A live marker takes over from the known site, and a live target comes first.
+    live = advise(hostile(300, 20000, kind=Kind.GROUND), hostile(0, 5000, 0), sites=sites)
+    assert [a.site.kind for a in live.sites] == ["long-range SAM"]
+    assert "not seen" not in live.action
+    air = advise(sites=sites, engine=Engine(Settings.for_role("air")))
+    assert "not seen" not in air.action and air.warnings
+
+
 def test_scope_reading():
     np = pytest.importorskip("numpy")
     from wtadvisor.scopes import merge_baseline, read_b_scope, read_rwr

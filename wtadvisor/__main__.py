@@ -31,6 +31,11 @@ def render(advice: Advice, colour: bool = False) -> str:
         for a in items[:4]:
             lines.append(f"  {getattr(a, value):4.0%}  {a.track.kind.value:<11} "
                          f"{clock(a.relative_deg):<11} {', '.join(getattr(a, reasons))}")
+    if any(a.score > 0 for a in advice.sites):
+        lines.append("Known enemy sites (not seen, may be destroyed)")
+        for a in advice.sites[:4]:
+            lines.append(f"  {a.score:4.0%}  {a.site.kind:<26} "
+                         f"{clock(a.relative_deg):<11} {', '.join(a.reasons)}")
     for e in advice.unknown_emitters:
         lines.append(f"  RWR emitter at {clock(e.relative_deg)}, not matched to the map")
     for h in advice.unknown_radar:
@@ -39,10 +44,12 @@ def render(advice: Advice, colour: bool = False) -> str:
     return "\n".join(lines)
 
 
-def snapshot_from(frame: dict):
+def snapshot_from(frame: dict, intel=None):
     snapshot = parse_frame(frame, frame["t"])
     snapshot.emitters = [Emitter(angle) for angle in frame.get("emitters", [])]
     snapshot.radar = [RadarHit(*hit) for hit in frame.get("radar", [])]
+    if intel:
+        intel.update(snapshot)
     return snapshot
 
 
@@ -67,7 +74,8 @@ def live_frames(args, client: Client):
         time.sleep(max(0.0, args.interval - (time.monotonic() - started)))
 
 
-def show(frames, engine: Engine, record=None, pace: float | None = None, every_s: float = 0) -> None:
+def show(frames, engine: Engine, record=None, pace: float | None = None, every_s: float = 0,
+         intel=None) -> None:
     """Redraws in place on a terminal; otherwise prints one block per update."""
     screen = sys.stdout.isatty()
     last = None
@@ -78,9 +86,11 @@ def show(frames, engine: Engine, record=None, pace: float | None = None, every_s
             if record:
                 record.write(json.dumps(frame) + "\n")
                 record.flush()
-            snapshot = snapshot_from(frame)
+            snapshot = snapshot_from(frame, intel)
             advice = engine.update(snapshot)
             text = render(advice, screen) if advice else f"waiting: {snapshot.status}"
+            if snapshot.intel_status:
+                text += f"\n{snapshot.intel_status}"
             if not screen:
                 if last is not None and frame["t"] - last < every_s:
                     continue
@@ -91,7 +101,8 @@ def show(frames, engine: Engine, record=None, pace: float | None = None, every_s
             time.sleep(pace)
 
 
-def show_in_browser(frames, engine: Engine, view, record=None, pace: float | None = None) -> None:
+def show_in_browser(frames, engine: Engine, view, record=None, pace: float | None = None,
+                    intel=None) -> None:
     from .web import to_json
     for frame in frames:
         if "error" in frame:
@@ -100,7 +111,7 @@ def show_in_browser(frames, engine: Engine, view, record=None, pace: float | Non
         if record:
             record.write(json.dumps(frame) + "\n")
             record.flush()
-        snapshot = snapshot_from(frame)
+        snapshot = snapshot_from(frame, intel)
         view.publish(to_json(snapshot, engine.update(snapshot)))
         if pace:
             time.sleep(pace)
@@ -121,6 +132,13 @@ def open_view(args, client: Client | None):
 
 def run(args) -> None:
     engine = Engine(Settings.for_role(args.role))
+    intel = None
+    if getattr(args, "nuclear", None) is not None:
+        from .intel import Intel, IntelError, load
+        try:
+            intel = Intel(load(), args.nuclear)
+        except IntelError as error:
+            raise SystemExit(str(error)) from error
     client = Client(args.url) if args.command == "live" else None
     files, record, pace = [], None, 0.25
     if args.command == "live":
@@ -137,10 +155,11 @@ def run(args) -> None:
         frames = (json.loads(line) for line in recording)
     try:
         if not args.gui:
-            show(frames, engine, record, pace, every_s=10 if args.command == "demo" else 0)
+            show(frames, engine, record, pace, every_s=10 if args.command == "demo" else 0,
+                 intel=intel)
             return
         view = open_view(args, client)
-        show_in_browser(frames, engine, view, record, pace)
+        show_in_browser(frames, engine, view, record, pace, intel)
         print("Finished; the page keeps the last moment until you press Ctrl+C.", flush=True)
         while True:
             time.sleep(1)
@@ -160,6 +179,10 @@ def main() -> None:
     demo = commands.add_parser("demo", help="simulated battle, no game needed")
     replay = commands.add_parser("replay", help="re-run a recording")
     replay.add_argument("file", type=Path)
+    for command in (live, replay):
+        command.add_argument("--nuclear", type=float, metavar="BR",
+                             help="Nuclear Escalation: add known enemy sites; BR is the top "
+                                  "battle rating of the match, e.g. 13.0")
     for command in (live, demo, replay):
         command.add_argument("--role", choices=["any", "air", "ground"], default="any",
                              help="which targets to suggest")

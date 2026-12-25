@@ -96,8 +96,12 @@ def parse_frame(frame: dict, time_s: float) -> Snapshot:
     def position(obj):  # map y runs downwards
         return obj["x"] * width, -obj["y"] * height
 
-    player, contacts = None, []
+    player, contacts, airfields = None, [], []
     for obj in objects:
+        if obj.get("type") == "airfield" and all(k in obj for k in ("sx", "sy", "ex", "ey")):
+            middle = {"x": (obj["sx"] + obj["ex"]) / 2, "y": (obj["sy"] + obj["ey"]) / 2}
+            airfields.append((_side(obj), *position(middle)))
+            continue
         if "x" not in obj or "y" not in obj:
             continue
         if str(obj.get("icon", "")).lower() == "player":
@@ -120,4 +124,5 @@ def parse_frame(frame: dict, time_s: float) -> Snapshot:
                   altitude_m=state.get("H, m", 0.0),
                   fuel_kg=fuel,
                   fuel_fraction=fuel / full if fuel is not None and full else None)
-    return Snapshot(time_s, own, contacts, map_id=map_id, map_size=(width, height))
+    return Snapshot(time_s, own, contacts, map_id=map_id, map_size=(width, height),
+                    map_origin=(info["map_min"][0], info["map_max"][1]), airfields=airfields)

@@ -9,7 +9,7 @@ import math
 from collections import deque
 from dataclasses import dataclass, field
 
-from .model import Emitter, Kind, OwnShip, RadarHit, Side, Snapshot, range_bearing, wrap180
+from .model import Emitter, Kind, OwnShip, RadarHit, Side, Site, Snapshot, range_bearing, wrap180
 from .tracker import Track, Tracker
 
 
@@ -26,6 +26,14 @@ class Settings:
         Kind.FIGHTER: 0.9, Kind.ATTACKER: 1.0, Kind.BOMBER: 1.0, Kind.HELICOPTER: 0.7,
         Kind.AIR_DEFENCE: 0.45, Kind.GROUND: 0.45})
     engage_range: float = 12000
+    site_value: dict = field(default_factory=lambda: {
+        "fuel depot": 0.9, "ammo depot": 0.9, "vehicle base": 0.8,
+        "ballistic missile launcher": 0.8, "strongpoint": 0.7, "early-warning radar": 0.7,
+        "coastal battery": 0.7, "rocket artillery": 0.7, "aircraft carrier": 0.6,
+        "destroyer": 0.5, "frigate": 0.5, "medium-range SAM": 0.5, "long-range SAM": 0.5,
+        "airfield": 0.3, "main airfield": 0.2})
+    strike_range: float = 40000    # as engage_range, for known sites
+    site_seen_radius: float = 1500  # a live marker this close replaces the known site
     support_radius: float = 5000   # hostiles this close to a target defend it
     risk_aversion: float = 0.6     # how much danger around a target lowers its score
     min_target_score: float = 0.15
@@ -40,6 +48,8 @@ class Settings:
     @classmethod
     def for_role(cls, role: str) -> Settings:
         settings = cls()
+        if role == "air":
+            settings.site_value.clear()
         for kind in Kind:
             if role == "air" and not kind.airborne or role == "ground" and kind.airborne:
                 settings.target_value[kind] = 0.0
@@ -68,6 +78,18 @@ class Assessment:
 
 
 @dataclass
+class SiteAssessment:
+    site: Site
+    range_m: float
+    bearing_deg: float
+    relative_deg: float
+    in_reach: bool           # we are inside its anti-aircraft range
+    emitting: bool = False
+    score: float = 0.0
+    reasons: list[str] = field(default_factory=list)
+
+
+@dataclass
 class Advice:
     posture: str             # DEFEND, CAUTION, ENGAGE or CLEAR
     risk: float
@@ -78,6 +100,7 @@ class Advice:
     unknown_radar: list[RadarHit]
     warnings: list[str]
     contacts: list[Assessment]         # everything on the map, friendlies included
+    sites: list[SiteAssessment]        # known but not seen, best strike target first
     fuel_minutes: float | None = None  # at the recent burn rate
 
 
@@ -136,6 +159,8 @@ class Engine:
         everyone = [self._geometry(own, t, snapshot.time_s) for t in tracks]
         unknown_radar = self._match_radar(everyone, snapshot.radar)
         unknown_emitters = self._match_rwr(everyone, snapshot.emitters)
+        sites = self._assess_sites(own, snapshot.sites, everyone)
+        unknown_emitters = self._match_site_emitters(sites, unknown_emitters)
 
         hostiles = [a for a in everyone if a.track.side is Side.HOSTILE]
         for a in hostiles:
@@ -146,8 +171,14 @@ class Engine:
         targets = self._rank_targets(hostiles)
 
         # An unmatched emitter may be friendly or far away, so it adds only a little.
-        risk = _combine([a.risk for a in threats] + [0.15] * min(len(unknown_emitters), 3))
+        risk = _combine([a.risk for a in threats] + [0.15] * min(len(unknown_emitters), 3)
+                        + self._site_risks(sites))
         warnings = []
+        if reaching := sorted((s for s in sites if s.in_reach), key=lambda s: s.range_m):
+            near = reaching[0]
+            others = f" and {len(reaching) - 1} more" if len(reaching) > 1 else ""
+            warnings.append(f"inside the reach of a known {near.site.kind} at "
+                            f"{clock(near.relative_deg)}, {near.range_m / 1000:.0f} km{others}")
         if own.ias_kmh < self.settings.low_speed_kmh:
             warnings.append(f"slow ({own.ias_kmh:.0f} km/h IAS): little energy to defend with")
             risk = min(1.0, risk * 1.2)
@@ -159,8 +190,14 @@ class Engine:
             warnings.append(f"tank {own.fuel_fraction:.0%} full: plan the trip home")
 
         posture, action = self._decide(own, risk, threats, targets, unknown_emitters)
+        if posture == "CLEAR" and reaching:
+            posture, action = "CAUTION", "nothing spotted worth attacking"
+        if not targets and posture != "DEFEND" and sites and sites[0].score > 0:
+            best = sites[0]
+            action += (f". Known target, not seen: {best.site.kind} at {clock(best.relative_deg)}, "
+                       f"{best.range_m / 1000:.0f} km, heading {round(best.bearing_deg) % 360:03d}")
         return Advice(posture, risk, action, threats, targets,
-                      unknown_emitters, unknown_radar, warnings, everyone, minutes)
+                      unknown_emitters, unknown_radar, warnings, everyone, sites, minutes)
 
     @staticmethod
     def _geometry(own: OwnShip, track: Track, now: float) -> Assessment:
@@ -209,6 +246,59 @@ class Engine:
             else:
                 unknown.append(emitter)
         return unknown
+
+    def _assess_sites(self, own: OwnShip, sites: list[Site],
+                      everyone: list[Assessment]) -> list[SiteAssessment]:
+        s = self.settings
+        seen = [a for a in everyone if a.track.side is Side.HOSTILE and not a.track.kind.airborne]
+        sams = [site for site in sites if site.kind.endswith("SAM")]
+        result = []
+        for site in sites:
+            if any(math.hypot(a.east - site.east, a.north - site.north) < s.site_seen_radius
+                   for a in seen):
+                continue
+            distance, bearing = range_bearing(site.east - own.east, site.north - own.north)
+            relative = wrap180(bearing - own.heading_deg)
+            a = SiteAssessment(site, distance, bearing, relative,
+                               in_reach=distance < site.threat_range_m)
+            ahead = (1 + math.cos(math.radians(relative))) / 2
+            guards = sum(sam is not site and math.hypot(sam.east - site.east,
+                                                        sam.north - site.north) < 15000
+                         for sam in sams)
+            a.score = (s.site_value.get(site.kind, 0.0) / (1 + (distance / s.strike_range) ** 2)
+                       * (0.4 + 0.6 * ahead) * (1 - 0.2 * min(guards, 3)))
+            a.reasons.append(f"{distance / 1000:.0f} km")
+            if site.threat_range_m:
+                a.reasons.append(f"air defence reaches {site.threat_range_m / 1000:.0f} km")
+            if guards:
+                a.reasons.append("another SAM site nearby" if guards == 1
+                                 else f"{guards} other SAM sites nearby")
+            if not site.exact:
+                a.reasons.append("position approximate")
+            result.append(a)
+        return sorted(result, key=lambda a: -a.score)
+
+    def _match_site_emitters(self, sites: list[SiteAssessment],
+                             emitters: list[Emitter]) -> list[Emitter]:
+        """An emitter with no live marker may be a known site that has us in reach."""
+        unknown = []
+        for emitter in emitters:
+            candidates = [a for a in sites if a.in_reach and abs(wrap180(
+                a.relative_deg - emitter.relative_deg)) <= self.settings.rwr_tolerance_deg]
+            if candidates:
+                match = min(candidates, key=lambda a: a.range_m)
+                if not match.emitting:
+                    match.emitting = True
+                    match.reasons.append("matches an RWR emitter")
+            else:
+                unknown.append(emitter)
+        return unknown
+
+    @staticmethod
+    def _site_risks(sites: list[SiteAssessment]) -> list[float]:
+        """Only the worst counts: these overlap, and any of them may already be destroyed."""
+        return [max((0.3 * (1 - a.range_m / a.site.threat_range_m) + (0.2 if a.emitting else 0)
+                     for a in sites if a.in_reach), default=0.0)]
 
     def _score_risk(self, a: Assessment) -> None:
         kind = a.track.kind

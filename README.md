@@ -71,6 +71,21 @@ Only markers the game shows you exist here. Modes that hide enemies on the map l
 little to work with. **CLEAR does not mean safe**, and a launch warning always overrides
 this tool.
 
+## Nuclear Escalation: known sites
+
+    python -m wtadvisor live --gui --nuclear 13.0    # the match's top battle rating
+
+Adds the enemy's scripted sites (depots, bases, SAMs, ships and so on) from
+[majorlier's interactive map](https://majorlier.github.io/nuclear-thunder-interactive-map/),
+even if nobody has spotted them. The map and your side are recognised from the airfields the
+game reports. The data is downloaded on first use and cached; it refreshes when that site
+publishes a new version.
+
+- These are mission positions, **not live ones**: a site may already be destroyed. Players
+  are never included.
+- Ships move and mobile launchers spawn at random, so theirs are approximate.
+- SAM ranges use the longer of the two nations' systems. BR selects the scenario.
+
 ## Reading radar and RWR
 
 1. `pip install numpy mss`, and run the game in a borderless window.
